@@ -66,6 +66,10 @@ pub struct ColGenResult {
     pub lower_bound_certified: bool,
     /// Coût réduit minimal recalculé avec les duales du RMP final.
     pub final_min_reduced_cost: f64,
+    /// Temps cumulé passé à construire et résoudre les RMP, incluant la résolution finale.
+    pub rmp_ms: f64,
+    /// Temps cumulé passé au pricing exact et lissé, incluant le certificat final.
+    pub pricing_ms: f64,
     /// Évolution du problème maître et du coût réduit au fil des itérations
     pub history: Vec<ColGenIteration>,
     /// Solutions du maître à afficher au fil des itérations
@@ -235,21 +239,52 @@ pub fn solve_column_generation(
     let mut history = Vec::new();
     let mut frames = Vec::new();
     let mut previous_duals: Option<RmpLpSolution> = None;
+    let mut rmp_ms_total = 0.0;
+    let mut pricing_ms_total = 0.0;
 
     for iter in 0..config.max_iterations {
         iterations = iter + 1;
 
         // Étape 1 : Résoudre la relaxation linéaire du Problème Maître Restreint
+        let rmp_start = Instant::now();
         let lp_sol = rmp.solve_lp()?;
+        let rmp_ms = rmp_start.elapsed().as_secs_f64() * 1000.0;
+        rmp_ms_total += rmp_ms;
         frames.push(build_frame(instance, rmp.clusters(), &lp_sol, iterations));
 
         // Étape 2 : Résoudre le sous-problème de pricing pour chaque site j ∈ J
+        let pricing_start = Instant::now();
         let exact_site_results = price_all_sites(instance, &lp_sol, config.pricing_solver)?;
+        let mut pricing_ms = pricing_start.elapsed().as_secs_f64() * 1000.0;
 
         let min_rc = exact_site_results
             .iter()
             .map(|r| r.reduced_cost)
             .fold(f64::INFINITY, f64::min);
+
+        let lower_bound_matches = config
+            .compact_lower_bound
+            .is_some_and(|bound| (lp_sol.objective - bound).abs() <= config.tolerance);
+        let certificate_found = min_rc >= -config.tolerance || lower_bound_matches;
+        let pricing_site_results = if certificate_found {
+            exact_site_results.clone()
+        } else {
+            match &previous_duals {
+                Some(previous)
+                    if config.dual_smoothing < 1.0
+                        && lp_sol.is_feasible_without_artificials
+                        && previous.is_feasible_without_artificials =>
+                {
+                    let smoothed = smooth_duals(&lp_sol, previous, config.dual_smoothing);
+                    let smoothing_start = Instant::now();
+                    let results = price_all_sites(instance, &smoothed, config.pricing_solver)?;
+                    pricing_ms += smoothing_start.elapsed().as_secs_f64() * 1000.0;
+                    results
+                }
+                _ => exact_site_results.clone(),
+            }
+        };
+        pricing_ms_total += pricing_ms;
 
         history.push(ColGenIteration {
             iteration: iterations,
@@ -261,35 +296,23 @@ pub fn solve_column_generation(
 
         if config.verbose {
             println!(
-                "[CG iter {:3}] |K'| = {:4} | Obj LP = {:10.4} | Faisable = {:5} | min c_bar = {:10.5}",
+                "[CG iter {:3}] |K'| = {:4} | Obj LP = {:10.4} | Faisable = {:5} | min c_bar = {:10.5} | RMP = {:8.2} ms | pricing = {:7.2} ms",
                 iterations,
                 rmp.clusters().len(),
                 lp_sol.objective,
                 lp_sol.is_feasible_without_artificials,
-                min_rc
+                min_rc,
+                rmp_ms,
+                pricing_ms
             );
         }
 
         // Étape 3 : Critère d'arrêt (c_bar* >= 0)
-        let lower_bound_matches = config
-            .compact_lower_bound
-            .is_some_and(|bound| (lp_sol.objective - bound).abs() <= config.tolerance);
-        if min_rc >= -config.tolerance || lower_bound_matches {
+        if certificate_found {
             break;
         }
 
         // Étape 4 : Ajout d'une ou plusieurs colonnes de coût réduit strictement négatif
-        let pricing_site_results = match &previous_duals {
-            Some(previous)
-                if config.dual_smoothing < 1.0
-                    && lp_sol.is_feasible_without_artificials
-                    && previous.is_feasible_without_artificials =>
-            {
-                let smoothed = smooth_duals(&lp_sol, previous, config.dual_smoothing);
-                price_all_sites(instance, &smoothed, config.pricing_solver)?
-            }
-            _ => exact_site_results.clone(),
-        };
         let mut added_this_iter = 0;
         if config.multi_column {
             for res in &pricing_site_results {
@@ -338,17 +361,21 @@ pub fn solve_column_generation(
     }
 
     // Résolution finale du RMP continu pour récupérer l'état optimal exact
+    let final_rmp_start = Instant::now();
     let final_lp = rmp.solve_lp()?;
+    rmp_ms_total += final_rmp_start.elapsed().as_secs_f64() * 1000.0;
     if !final_lp.is_feasible_without_artificials {
         return Err(
             "Le problème maître restreint n'a pas atteint de base réalisable sans variables artificielles."
                 .to_string(),
         );
     }
+    let final_pricing_start = Instant::now();
     let final_min_reduced_cost = price_all_sites(instance, &final_lp, config.pricing_solver)?
         .iter()
         .map(|result| result.reduced_cost)
         .fold(f64::INFINITY, f64::min);
+    pricing_ms_total += final_pricing_start.elapsed().as_secs_f64() * 1000.0;
     let lower_bound_certified = config
         .compact_lower_bound
         .is_some_and(|bound| (final_lp.objective - bound).abs() <= config.tolerance);
@@ -383,6 +410,8 @@ pub fn solve_column_generation(
         objective_certified,
         lower_bound_certified,
         final_min_reduced_cost,
+        rmp_ms: rmp_ms_total,
+        pricing_ms: pricing_ms_total,
         history,
         frames,
         elapsed_ms,

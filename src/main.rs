@@ -63,7 +63,7 @@ fn run_benchmark(
     write_iteration_viewer(instance, &cg, &viewer_path)?;
 
     println!(
-        "  [ColGen LP] objectif = {:8.2} | Objectif certifié = {} | Pricing convergé = {} | borne compacte = {} | min c_bar final = {:9.5} | Itérations = {} | Colonnes = {} ({:.2} ms)",
+        "  [ColGen LP] objectif = {:8.2} | Objectif certifié = {} | Pricing convergé = {} | borne compacte = {} | min c_bar final = {:9.5} | Itérations = {} | Colonnes = {} ({:.2} ms; RMP {:.2} ms; pricing {:.2} ms)",
         cg.lp_objective,
         cg.objective_certified,
         cg.converged,
@@ -71,7 +71,9 @@ fn run_benchmark(
         cg.final_min_reduced_cost,
         cg.iterations,
         cg.total_columns,
-        cg.elapsed_ms
+        cg.elapsed_ms,
+        cg.rmp_ms,
+        cg.pricing_ms
     );
     println!("  [SVG]       Rapport visuel : {svg_path}");
     println!("  [HTML]      Itérations interactives : {viewer_path}");
