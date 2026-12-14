@@ -130,14 +130,14 @@ fn instance_path(index: usize) -> PathBuf {
 
 fn write_colgen_row(
     writer: &mut impl Write,
-    instance: &Instance,
+    instance_name: &str,
     setup: &ColGenSetup,
-    result: &ColGenResult,
-    elapsed_ms: f64,
+    result: Option<(&ColGenResult, f64)>,
+    error: Option<&str>,
 ) -> Result<(), String> {
-    let fields = vec![
+    let mut fields = vec![
         run_id(),
-        instance.name.clone(),
+        instance_name.to_string(),
         setup.name.to_string(),
         setup.multi_column.to_string(),
         setup
@@ -145,17 +145,38 @@ fn write_colgen_row(
             .map(|size| size.to_string())
             .unwrap_or_default(),
         setup.dual_smoothing.to_string(),
-        result.lp_objective.to_string(),
-        result.converged.to_string(),
-        result.objective_certified.to_string(),
-        result.iterations.to_string(),
-        result.columns_generated.to_string(),
-        result.total_columns.to_string(),
-        format!("{elapsed_ms:.3}"),
-        format!("{:.3}", result.rmp_ms),
-        format!("{:.3}", result.pricing_ms),
-        result.final_min_reduced_cost.to_string(),
     ];
+    if let Some((result, elapsed_ms)) = result {
+        fields.extend([
+            result.lp_objective.to_string(),
+            result.converged.to_string(),
+            result.objective_certified.to_string(),
+            result.iterations.to_string(),
+            result.columns_generated.to_string(),
+            result.total_columns.to_string(),
+            format!("{elapsed_ms:.3}"),
+            format!("{:.3}", result.rmp_ms),
+            format!("{:.3}", result.pricing_ms),
+            result.final_min_reduced_cost.to_string(),
+            "ok".to_string(),
+            String::new(),
+        ]);
+    } else {
+        fields.extend([
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            "failed".to_string(),
+            error.unwrap_or_default().to_string(),
+        ]);
+    }
     write_row(writer, &fields)
 }
 
@@ -187,30 +208,66 @@ pub fn run_series_one(output_directory: &Path) -> Result<(), String> {
             "rmp_ms",
             "pricing_ms",
             "final_min_reduced_cost",
+            "status",
+            "error",
         ],
     )?;
 
+    let mut failures = 0;
     for index in 1..=10 {
-        let instance = Instance::from_orlib_pmedian(instance_path(index))?;
+        let instance = match Instance::from_orlib_pmedian(instance_path(index)) {
+            Ok(instance) => instance,
+            Err(error) => {
+                let setups = series_one_setups();
+                failures += setups.len();
+                for setup in setups {
+                    write_colgen_row(
+                        &mut writer,
+                        &format!("pmed{index}"),
+                        &setup,
+                        None,
+                        Some(&error),
+                    )?;
+                }
+                flush(&mut writer)?;
+                eprintln!("pmed{index} ignorée (lecture impossible) : {error}");
+                continue;
+            }
+        };
         for setup in series_one_setups() {
-            let (result, elapsed_ms) = run_colgen(&instance, &setup, false).map_err(|error| {
-                format!(
-                    "Échec de {} sur {} ({}) : {error}",
-                    setup.name,
-                    instance.name,
-                    output_path.display()
-                )
-            })?;
-            write_colgen_row(&mut writer, &instance, &setup, &result, elapsed_ms)?;
+            let run = run_colgen(&instance, &setup, false);
+            match run {
+                Ok((result, elapsed_ms)) => {
+                    write_colgen_row(
+                        &mut writer,
+                        &instance.name,
+                        &setup,
+                        Some((&result, elapsed_ms)),
+                        None,
+                    )?;
+                    println!(
+                        "{} / {} terminé : {} ({} itérations, {:.1} ms)",
+                        index, 10, setup.name, result.iterations, elapsed_ms
+                    );
+                }
+                Err(error) => {
+                    failures += 1;
+                    write_colgen_row(&mut writer, &instance.name, &setup, None, Some(&error))?;
+                    eprintln!(
+                        "{} / {} échoué : {} sur {} : {}",
+                        index, 10, setup.name, instance.name, error
+                    );
+                }
+            }
             flush(&mut writer)?;
-            println!(
-                "{} / {} terminé : {} ({} itérations, {:.1} ms)",
-                index, 10, setup.name, result.iterations, elapsed_ms
-            );
         }
     }
     flush(&mut writer)?;
-    println!("Résultats série 1 : {}", output_path.display());
+    println!(
+        "Résultats série 1 : {} ({} échecs)",
+        output_path.display(),
+        failures
+    );
     Ok(())
 }
 
@@ -279,8 +336,10 @@ pub fn run_series_two(output_directory: &Path) -> Result<(), String> {
             "clients",
             "sites",
             "p",
+            "compact_status",
             "compact_objective",
             "compact_elapsed_ms",
+            "colgen_status",
             "colgen_objective",
             "colgen_elapsed_ms",
             "converged",
@@ -288,7 +347,9 @@ pub fn run_series_two(output_directory: &Path) -> Result<(), String> {
             "iterations",
             "total_columns",
             "final_min_reduced_cost",
+            "trace_status",
             "iteration_trace_csv",
+            "error",
         ],
     )?;
     let mut trace_writer = open_csv(
@@ -311,33 +372,127 @@ pub fn run_series_two(output_directory: &Path) -> Result<(), String> {
         batch_size: None,
         dual_smoothing: 0.75,
     };
+    let mut failures = 0;
     for index in 1..=40 {
-        let instance = Instance::from_orlib_pmedian(instance_path(index))?;
+        let instance = match Instance::from_orlib_pmedian(instance_path(index)) {
+            Ok(instance) => instance,
+            Err(error) => {
+                failures += 1;
+                write_row(
+                    &mut writer,
+                    &[
+                        run_id(),
+                        format!("pmed{index}"),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        "failed".to_string(),
+                        String::new(),
+                        String::new(),
+                        "failed".to_string(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        "skipped_instance_failed".to_string(),
+                        String::new(),
+                        error.clone(),
+                    ],
+                )?;
+                flush(&mut writer)?;
+                eprintln!("{}/40 ignorée (lecture impossible) : {error}", index);
+                continue;
+            }
+        };
 
+        let mut errors = Vec::new();
         let compact_started = Instant::now();
-        let compact_objective = solve_compact_lp(&instance)?;
-        let compact_elapsed_ms = compact_started.elapsed().as_secs_f64() * 1_000.0;
+        let compact_result = match solve_compact_lp(&instance) {
+            Ok(objective) => Some((objective, compact_started.elapsed().as_secs_f64() * 1_000.0)),
+            Err(error) => {
+                errors.push(format!("compact: {error}"));
+                None
+            }
+        };
 
-        let (result, colgen_elapsed_ms) =
-            run_colgen(&instance, &setup, false).map_err(|error| {
-                format!(
-                    "Échec de la génération de colonnes sur {}: {error}",
-                    instance.name
-                )
-            })?;
+        let colgen_result = match run_colgen(&instance, &setup, false) {
+            Ok((result, elapsed_ms)) => Some((result, elapsed_ms)),
+            Err(error) => {
+                errors.push(format!("génération de colonnes: {error}"));
+                None
+            }
+        };
 
-        let mut trace_path_field = String::new();
-        if index <= 10 {
-            let (trace_result, _) = run_colgen(&instance, &setup, true).map_err(|error| {
-                format!(
-                    "Échec de la génération des traces pour {}: {error}",
-                    instance.name
-                )
-            })?;
-            write_iteration_traces(&mut trace_writer, &instance, &trace_result)?;
-            trace_path_field = trace_path.display().to_string();
+        let trace_status = if index > 10 {
+            "not_requested"
+        } else if colgen_result.is_some() {
+            match run_colgen(&instance, &setup, true) {
+                Ok((trace_result, _)) => {
+                    match write_iteration_traces(&mut trace_writer, &instance, &trace_result) {
+                        Ok(()) => "ok",
+                        Err(error) => {
+                            errors.push(format!("trace: {error}"));
+                            "failed"
+                        }
+                    }
+                }
+                Err(error) => {
+                    errors.push(format!("génération de la trace: {error}"));
+                    "failed"
+                }
+            }
+        } else {
+            "skipped_colgen_failed"
+        };
+        if !errors.is_empty() {
+            failures += errors.len();
         }
 
+        let (compact_status, compact_objective, compact_elapsed_ms) = match compact_result {
+            Some((objective, elapsed_ms)) => {
+                ("ok", objective.to_string(), format!("{elapsed_ms:.3}"))
+            }
+            None => ("failed", String::new(), String::new()),
+        };
+        let (
+            colgen_status,
+            colgen_objective,
+            colgen_elapsed_ms,
+            converged,
+            objective_certified,
+            iterations,
+            total_columns,
+            final_min_reduced_cost,
+        ) = match &colgen_result {
+            Some((result, elapsed_ms)) => (
+                "ok",
+                result.lp_objective.to_string(),
+                format!("{elapsed_ms:.3}"),
+                result.converged.to_string(),
+                result.objective_certified.to_string(),
+                result.iterations.to_string(),
+                result.total_columns.to_string(),
+                result.final_min_reduced_cost.to_string(),
+            ),
+            None => (
+                "failed",
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
+        let trace_path_field = if trace_status == "ok" {
+            trace_path.display().to_string()
+        } else {
+            String::new()
+        };
         write_row(
             &mut writer,
             &[
@@ -346,28 +501,36 @@ pub fn run_series_two(output_directory: &Path) -> Result<(), String> {
                 instance.num_clients.to_string(),
                 instance.num_sites.to_string(),
                 instance.p.to_string(),
-                compact_objective.to_string(),
-                format!("{compact_elapsed_ms:.3}"),
-                result.lp_objective.to_string(),
-                format!("{colgen_elapsed_ms:.3}"),
-                result.converged.to_string(),
-                result.objective_certified.to_string(),
-                result.iterations.to_string(),
-                result.total_columns.to_string(),
-                result.final_min_reduced_cost.to_string(),
+                compact_status.to_string(),
+                compact_objective,
+                compact_elapsed_ms,
+                colgen_status.to_string(),
+                colgen_objective,
+                colgen_elapsed_ms,
+                converged,
+                objective_certified,
+                iterations,
+                total_columns,
+                final_min_reduced_cost,
+                trace_status.to_string(),
                 trace_path_field,
+                errors.join(" | "),
             ],
         )?;
         flush(&mut writer)?;
         println!(
-            "{}/40 terminé : {} (compact {:.1} ms, génération {:.1} ms)",
-            index, instance.name, compact_elapsed_ms, colgen_elapsed_ms
+            "{}/40 : {} (compact {}, génération {}, trace {})",
+            index, instance.name, compact_status, colgen_status, trace_status
         );
     }
 
     flush(&mut writer)?;
     flush(&mut trace_writer)?;
-    println!("Résultats série 2 : {}", output_path.display());
+    println!(
+        "Résultats série 2 : {} ({} échecs)",
+        output_path.display(),
+        failures
+    );
     println!(
         "Traces d'itération (pmed1 à pmed10) : {}",
         trace_path.display()
@@ -405,5 +568,27 @@ mod tests {
         let mut output = Vec::new();
         write_row(&mut output, &["instance,1".to_string(), "a\"b".to_string()]).unwrap();
         assert_eq!(output, b"\"instance,1\",\"a\"\"b\"\n");
+    }
+
+    #[test]
+    fn failed_colgen_runs_are_recorded_in_csv() {
+        let setup = ColGenSetup {
+            name: "single-column",
+            multi_column: false,
+            batch_size: None,
+            dual_smoothing: 1.0,
+        };
+        let mut output = Vec::new();
+        write_colgen_row(
+            &mut output,
+            "pmed6",
+            &setup,
+            None,
+            Some("HiGHS status Unknown"),
+        )
+        .unwrap();
+        let row = String::from_utf8(output).unwrap();
+        assert!(row.contains("\"failed\""));
+        assert!(row.contains("\"HiGHS status Unknown\""));
     }
 }
