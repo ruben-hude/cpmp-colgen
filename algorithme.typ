@@ -134,10 +134,13 @@ avec ce seul pool n’a pas terminé en 180 s. Cette variante n’est donc pas
 conservée.
 
 Le lissage des duales est désactivé par défaut (`dual_smoothing = 1.0`) et peut
-être activé en choisissant une valeur plus petite. Le coût réduit minimal est
-toujours recalculé avec les duales exactes avant l’arrêt. Une nouvelle colonne
-guidée par les duales lissées reste admissible dans le maître; le lissage ne
-constitue pas un certificat d’optimalité.
+être activé avec `--dual-smoothing W`. Avec le maître HiGHS incrémental, le
+mode multi-colonne sur `pmed1` a convergé avec $W = 0.5$ en 157 itérations,
+5 899 colonnes et 5,68 s, contre 222 itérations, 8 464 colonnes et 10,87 s
+sans lissage. Ce poids reste optionnel; le choix par défaut n’est pas changé.
+Le coût réduit minimal est toujours recalculé avec les duales exactes avant
+l’arrêt. Une nouvelle colonne guidée par les duales lissées reste admissible
+dans le maître; le lissage ne constitue pas un certificat d’optimalité.
 
 La tolérance par défaut est $10^(-3)$ et la limite est de 1 000 itérations.
 Le certificat standard est $min_j bar(c)_j >= -"tolerance"$. Une borne
@@ -173,6 +176,7 @@ et écrit leurs rapports SVG et HTML dans `visualizations/`. Une instance OR-Lib
 cargo run -- data/orlib/pmed1.txt
 cargo run -- --compact data/orlib/pmed1.txt
 cargo run -- --batch-size 10 data/orlib/pmed1.txt
+cargo run -- --multi-column --dual-smoothing 0.5 data/orlib/pmed1.txt
 ```
 
 Pour utiliser Minknap sur les instances intégrées :

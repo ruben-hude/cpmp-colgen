@@ -22,6 +22,8 @@ fn run_benchmark(
     compare_compact: bool,
     pricing_solver: PricingSolver,
     column_batch_size: Option<usize>,
+    multi_column: bool,
+    dual_smoothing: f64,
 ) -> Result<(), String> {
     println!("==================================================================");
     println!(
@@ -40,8 +42,9 @@ fn run_benchmark(
     // Résolution par Génération de Colonnes (Section 4)
     let config = ColGenConfig {
         pricing_solver,
-        multi_column: false,
+        multi_column,
         column_batch_size,
+        dual_smoothing,
         max_iterations: 1_000_000,
         compact_lower_bound,
         verbose: true,
@@ -95,6 +98,8 @@ fn main() -> Result<(), String> {
     let mut compare_compact = false;
     let mut pricing_solver = PricingSolver::Auto;
     let mut column_batch_size = None;
+    let mut multi_column = false;
+    let mut dual_smoothing = 1.0;
     let mut path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -103,7 +108,7 @@ fn main() -> Result<(), String> {
         } else if arg == "--pricing" {
             let value = args
                 .next()
-                .ok_or_else(|| "Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--batch-size N] [fichier OR-Library p-median]".to_string())?;
+                .ok_or_else(|| "Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [fichier OR-Library p-median]".to_string())?;
             pricing_solver = match value.to_str() {
                 Some("auto") => PricingSolver::Auto,
                 Some("dp") => PricingSolver::DynamicProgramming,
@@ -127,10 +132,23 @@ fn main() -> Result<(), String> {
                     "L'option --batch-size requiert un entier strictement positif.".to_string()
                 })?;
             column_batch_size = Some(size);
+        } else if arg == "--multi-column" {
+            multi_column = true;
+        } else if arg == "--dual-smoothing" {
+            let value = args.next().ok_or_else(|| {
+                "L'option --dual-smoothing requiert un poids dans ]0, 1].".to_string()
+            })?;
+            dual_smoothing = value
+                .to_str()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|&weight| weight.is_finite() && weight > 0.0 && weight <= 1.0)
+                .ok_or_else(|| {
+                    "L'option --dual-smoothing requiert un poids dans ]0, 1].".to_string()
+                })?;
         } else if path.is_none() {
             path = Some(arg);
         } else {
-            return Err("Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--batch-size N] [fichier OR-Library p-median]".to_string());
+            return Err("Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [fichier OR-Library p-median]".to_string());
         }
     }
 
@@ -141,6 +159,8 @@ fn main() -> Result<(), String> {
             compare_compact,
             pricing_solver,
             column_batch_size,
+            multi_column,
+            dual_smoothing,
         );
     }
 
@@ -151,11 +171,20 @@ fn main() -> Result<(), String> {
         compare_compact,
         pricing_solver,
         column_batch_size,
+        multi_column,
+        dual_smoothing,
     )?;
 
     // Exemple 2 : instance euclidienne au format Lorena & Senne
     let inst_ls = Instance::from_lorena_senne("data/mini_pmedcap.txt")?;
-    run_benchmark(&inst_ls, compare_compact, pricing_solver, column_batch_size)?;
+    run_benchmark(
+        &inst_ls,
+        compare_compact,
+        pricing_solver,
+        column_batch_size,
+        multi_column,
+        dual_smoothing,
+    )?;
 
     Ok(())
 }
@@ -463,6 +492,26 @@ mod tests {
             &ColGenConfig {
                 multi_column: true,
                 column_batch_size: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(result.converged);
+        assert!(result.lp_solution.is_feasible_without_artificials);
+        assert!((result.lp_objective - 5819.0).abs() < 1e-6);
+        assert!(result.final_min_reduced_cost >= -1e-3);
+    }
+
+    #[test]
+    fn test_pmed1_dual_smoothing_keeps_exact_pricing_certificate() {
+        let instance = Instance::from_orlib_pmedian("data/orlib/pmed1.txt").unwrap();
+        let result = solve_column_generation(
+            &instance,
+            None,
+            &ColGenConfig {
+                multi_column: true,
+                dual_smoothing: 0.5,
                 ..Default::default()
             },
         )
