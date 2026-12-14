@@ -155,6 +155,14 @@ toutes les colonnes négatives. Si la limite est atteinte sans certificat
 d’objectif, celui-ci reste inconnu; l’objectif du RMP restreint seul n’est pas
 l’optimum garanti du maître complet.
 
+Mesure sur `pmed1` en mode multi-colonne : le pricing exact termine en 222
+itérations (objectif 5 819, coût réduit final environ 0, 8 464 colonnes,
+9,35 s). Avec la borne compacte, la génération s’arrête en 182 itérations
+(objectif 5 819, coût réduit minimal -22,94, 8 206 colonnes, 8,28 s; calcul
+de la relaxation compacte : 0,12 s). Le second mode certifie donc le même
+objectif en environ 8,40 s au total, mais ne certifie pas l’absence d’autres
+colonnes de coût réduit négatif.
+
 == Résultats et visualisation
 
 `run_benchmark` (`src/main.rs`) compare les objectifs LP de la formulation
