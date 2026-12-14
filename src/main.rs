@@ -191,7 +191,7 @@ mod tests {
     fn test_pricing_dp_matches_milp() {
         let inst = instance_6x4_with_gap();
         let initial = colgen::generate_initial_clusters(&inst);
-        let rmp = RestrictedMasterProblem::new(&inst, initial);
+        let mut rmp = RestrictedMasterProblem::new(&inst, initial);
         let lp_sol = rmp.solve_lp().unwrap();
 
         let dp_res = price_all_sites(&inst, &lp_sol, PricingSolver::DynamicProgramming).unwrap();
@@ -357,6 +357,34 @@ mod tests {
             .fold(f64::INFINITY, f64::min);
         assert!(min_rc < -1e-6);
         assert!((result.final_min_reduced_cost - min_rc).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_pmed1_exact_pricing_converges_with_incremental_rmp() {
+        let instance = Instance::from_orlib_pmedian("data/orlib/pmed1.txt").unwrap();
+        let result = solve_column_generation(
+            &instance,
+            None,
+            &ColGenConfig {
+                multi_column: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(
+            result.converged,
+            "iterations={}, objective={}, final reduced cost={}, columns={}, RMP ms={}, pricing ms={}",
+            result.iterations,
+            result.lp_objective,
+            result.final_min_reduced_cost,
+            result.total_columns,
+            result.rmp_ms,
+            result.pricing_ms
+        );
+        assert!(result.lp_solution.is_feasible_without_artificials);
+        assert!((result.lp_objective - 5819.0).abs() < 1e-6);
+        assert!(result.final_min_reduced_cost >= -1e-3);
     }
 
     #[test]

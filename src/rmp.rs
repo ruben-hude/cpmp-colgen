@@ -4,11 +4,8 @@
 
 use crate::cluster::Cluster;
 use crate::instance::Instance;
-use good_lp::solvers::highs::highs;
-use good_lp::{
-    constraint, variables, DualValues, Expression, Solution, SolutionWithDual, SolverModel,
-    Variable,
-};
+use highs::{ColProblem, HighsModelStatus, HighsSolutionStatus, Sense, SolvedModel};
+use highs_sys::{kHighsStatusError, HighsInt, Highs_addCol, Highs_run};
 
 const BIG_M: f64 = 1e7;
 
@@ -42,6 +39,166 @@ impl RmpLpSolution {
 pub struct RestrictedMasterProblem<'a> {
     instance: &'a Instance,
     clusters: Vec<Cluster>,
+    incremental: Option<IncrementalRmp>,
+}
+
+struct IncrementalRmp {
+    solved: SolvedModel,
+    cluster_columns: Vec<usize>,
+    art_client_columns: Vec<usize>,
+    art_p_pos_column: usize,
+    art_p_neg_column: usize,
+    loaded_clusters: usize,
+    next_column: usize,
+}
+
+impl IncrementalRmp {
+    fn new(instance: &Instance, clusters: &[Cluster]) -> Result<Self, String> {
+        let n_clients = instance.num_clients;
+        let mut problem = ColProblem::new();
+
+        let client_rows: Vec<_> = (0..n_clients).map(|_| problem.add_row(1.0..=1.0)).collect();
+        let p_row = problem.add_row(instance.p as f64..=instance.p as f64);
+        let site_rows: Vec<_> = (0..instance.num_sites)
+            .map(|_| problem.add_row(..=1.0))
+            .collect();
+
+        for cluster in clusters {
+            let row_factors = cluster
+                .clients
+                .iter()
+                .map(|&client| (client_rows[client], 1.0))
+                .chain([(p_row, 1.0), (site_rows[cluster.site], 1.0)]);
+            problem.add_column(cluster.cost, 0.0.., row_factors);
+        }
+
+        let art_start = clusters.len();
+        let art_client_columns: Vec<_> = (0..n_clients).map(|i| art_start + i).collect();
+        for &row in &client_rows {
+            problem.add_column(BIG_M, 0.0.., [(row, 1.0)]);
+        }
+        let art_p_pos_column = art_start + n_clients;
+        let art_p_neg_column = art_p_pos_column + 1;
+        problem.add_column(BIG_M, 0.0.., [(p_row, 1.0)]);
+        problem.add_column(BIG_M, 0.0.., [(p_row, -1.0)]);
+
+        let mut model = problem.optimise(Sense::Minimise);
+        model.set_option("solver", "simplex");
+        model.set_option("presolve", "off");
+        let solved = model
+            .try_solve()
+            .map_err(|error| format!("Échec résolution initiale HiGHS du RMP: {error:?}"))?;
+
+        let incremental = Self {
+            solved,
+            cluster_columns: (0..clusters.len()).collect(),
+            art_client_columns,
+            art_p_pos_column,
+            art_p_neg_column,
+            loaded_clusters: clusters.len(),
+            next_column: clusters.len() + n_clients + 2,
+        };
+        incremental.check_optimal("résolution initiale")?;
+        Ok(incremental)
+    }
+
+    fn add_clusters(&mut self, instance: &Instance, clusters: &[Cluster]) -> Result<(), String> {
+        if self.loaded_clusters == clusters.len() {
+            return Ok(());
+        }
+
+        for cluster in &clusters[self.loaded_clusters..] {
+            let mut rows: Vec<HighsInt> = cluster
+                .clients
+                .iter()
+                .map(|&client| {
+                    HighsInt::try_from(client)
+                        .map_err(|_| format!("Indice client {client} hors limite HiGHS."))
+                })
+                .collect::<Result<_, _>>()?;
+            rows.push(
+                HighsInt::try_from(instance.num_clients)
+                    .map_err(|_| "Trop de lignes pour HiGHS.".to_string())?,
+            );
+            rows.push(
+                HighsInt::try_from(instance.num_clients + 1 + cluster.site)
+                    .map_err(|_| "Indice de site hors limite HiGHS.".to_string())?,
+            );
+            let values = vec![1.0; rows.len()];
+            let num_nonzeros = HighsInt::try_from(rows.len())
+                .map_err(|_| "Trop de coefficients non nuls pour HiGHS.".to_string())?;
+            let status = unsafe {
+                Highs_addCol(
+                    self.solved.as_mut_ptr(),
+                    cluster.cost,
+                    0.0,
+                    f64::INFINITY,
+                    num_nonzeros,
+                    rows.as_ptr(),
+                    values.as_ptr(),
+                )
+            };
+            if status == kHighsStatusError {
+                return Err("HiGHS a refusé une nouvelle colonne du RMP.".to_string());
+            }
+            self.cluster_columns.push(self.next_column);
+            self.next_column += 1;
+        }
+        self.loaded_clusters = clusters.len();
+
+        let status = unsafe { Highs_run(self.solved.as_mut_ptr()) };
+        if status == kHighsStatusError {
+            return Err("Échec du re-optimisation incrémentale HiGHS du RMP.".to_string());
+        }
+        self.check_optimal("re-optimisation incrémentale")
+    }
+
+    fn check_optimal(&self, context: &str) -> Result<(), String> {
+        let status = self.solved.status();
+        if status != HighsModelStatus::Optimal
+            || self.solved.primal_solution_status() != HighsSolutionStatus::Feasible
+        {
+            return Err(format!(
+                "HiGHS n'a pas résolu le RMP à l'optimum lors de {context}: {status:?}."
+            ));
+        }
+        Ok(())
+    }
+
+    fn extract_solution(&self, instance: &Instance, clusters: &[Cluster]) -> RmpLpSolution {
+        let solution = self.solved.get_solution();
+        let columns = solution.columns();
+        let z_values: Vec<f64> = self
+            .cluster_columns
+            .iter()
+            .map(|&column| columns[column])
+            .collect();
+        let art_sum: f64 = self
+            .art_client_columns
+            .iter()
+            .map(|&column| columns[column])
+            .sum::<f64>()
+            + columns[self.art_p_pos_column]
+            + columns[self.art_p_neg_column];
+        let dual_rows = solution.dual_rows();
+        let alpha = dual_rows[..instance.num_clients].to_vec();
+        let beta = dual_rows[instance.num_clients];
+        let gamma = dual_rows[instance.num_clients + 1..].to_vec();
+        let objective = clusters
+            .iter()
+            .zip(&z_values)
+            .map(|(cluster, &weight)| cluster.cost * weight)
+            .sum();
+
+        RmpLpSolution {
+            objective,
+            z_values,
+            alpha,
+            beta,
+            gamma,
+            is_feasible_without_artificials: art_sum < 1e-6,
+        }
+    }
 }
 
 impl<'a> RestrictedMasterProblem<'a> {
@@ -49,6 +206,7 @@ impl<'a> RestrictedMasterProblem<'a> {
         Self {
             instance,
             clusters: initial_clusters,
+            incremental: None,
         }
     }
 
@@ -70,108 +228,20 @@ impl<'a> RestrictedMasterProblem<'a> {
     }
 
     /// Résout la relaxation linéaire du RMP et extrait les variables primales et duales.
-    pub fn solve_lp(&self) -> Result<RmpLpSolution, String> {
-        let n_clients = self.instance.num_clients;
-        let n_sites = self.instance.num_sites;
-        let n_cols = self.clusters.len();
-
-        let mut vars = variables!();
-
-        // Variables z_k ≥ 0 pour k ∈ K'
-        let z_vars: Vec<Variable> = (0..n_cols)
-            .map(|_| vars.add(good_lp::variable().min(0.0)))
-            .collect();
-
-        // Variables artificielles de secours pour garantir la faisabilité initiale
-        let art_client_vars: Vec<Variable> = (0..n_clients)
-            .map(|_| vars.add(good_lp::variable().min(0.0)))
-            .collect();
-        let art_p_pos = vars.add(good_lp::variable().min(0.0));
-        let art_p_neg = vars.add(good_lp::variable().min(0.0));
-
-        // Fonction objectif : min ∑ c_k z_k + pénalités artificielles
-        let mut objective: Expression = self
-            .clusters
-            .iter()
-            .zip(&z_vars)
-            .map(|(c, &v)| c.cost * v)
-            .sum();
-
-        for &a in &art_client_vars {
-            objective += BIG_M * a;
+    pub fn solve_lp(&mut self) -> Result<RmpLpSolution, String> {
+        if self.incremental.is_none() {
+            self.incremental = Some(IncrementalRmp::new(self.instance, &self.clusters)?);
+        } else {
+            self.incremental
+                .as_mut()
+                .expect("incremental RMP initialized")
+                .add_clusters(self.instance, &self.clusters)?;
         }
-        objective += BIG_M * (art_p_pos + art_p_neg);
 
-        let mut model = vars.minimise(objective).using(highs);
-
-        // 1. Contraintes de couverture client (14) : ∑_{k ∈ K'(i)} z_k = 1
-        let mut client_exprs: Vec<Expression> = art_client_vars
-            .iter()
-            .map(|&a| Expression::from(a))
-            .collect();
-        for (k, cluster) in self.clusters.iter().enumerate() {
-            for &i in &cluster.clients {
-                client_exprs[i] += z_vars[k];
-            }
-        }
-        let client_constrs: Vec<_> = client_exprs
-            .into_iter()
-            .map(|expr| model.add_constraint(constraint!(expr == 1.0)))
-            .collect();
-
-        // 2. Contrainte du nombre de sites ouverts (15) : ∑_{k ∈ K'} z_k = p
-        let mut p_expr: Expression = z_vars.iter().copied().sum();
-        p_expr += art_p_pos - art_p_neg;
-        let p_constr = model.add_constraint(constraint!(p_expr == self.instance.p as f64));
-
-        // 3. Contraintes d'unicité par site candidat (16) : ∑_{k ∈ K'(j)} z_k ≤ 1
-        let mut site_exprs: Vec<Expression> = vec![Expression::from(0.0); n_sites];
-        for (k, cluster) in self.clusters.iter().enumerate() {
-            site_exprs[cluster.site] += z_vars[k];
-        }
-        let site_constrs: Vec<_> = site_exprs
-            .into_iter()
-            .map(|expr| model.add_constraint(constraint!(expr <= 1.0)))
-            .collect();
-
-        // Résolution LP
-        let mut solution = model
-            .solve()
-            .map_err(|e| format!("Échec résolution LP du RMP: {e:?}"))?;
-
-        let z_values: Vec<f64> = z_vars.iter().map(|&v| solution.value(v)).collect();
-
-        // Vérification de l'annulation des variables artificielles
-        let art_sum: f64 = art_client_vars
-            .iter()
-            .map(|&a| solution.value(a))
-            .sum::<f64>()
-            + solution.value(art_p_pos)
-            + solution.value(art_p_neg);
-
-        // Extraction des variables duales (α_i, β, γ_j)
-        let duals = solution.compute_dual();
-        let alpha: Vec<f64> = client_constrs
-            .iter()
-            .map(|c| duals.dual(c.clone()))
-            .collect();
-        let beta: f64 = duals.dual(p_constr);
-        let gamma: Vec<f64> = site_constrs.iter().map(|c| duals.dual(c.clone())).collect();
-
-        let pure_obj: f64 = self
-            .clusters
-            .iter()
-            .zip(&z_values)
-            .map(|(c, &zk)| c.cost * zk)
-            .sum();
-
-        Ok(RmpLpSolution {
-            objective: pure_obj,
-            z_values,
-            alpha,
-            beta,
-            gamma,
-            is_feasible_without_artificials: art_sum < 1e-6,
-        })
+        Ok(self
+            .incremental
+            .as_ref()
+            .expect("incremental RMP initialized")
+            .extract_solution(self.instance, &self.clusters))
     }
 }
