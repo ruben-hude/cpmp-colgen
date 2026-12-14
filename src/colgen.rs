@@ -29,6 +29,8 @@ pub struct ColGenConfig {
     pub max_iterations: usize,
     /// Afficher la trace d'exécution itération par itération
     pub verbose: bool,
+    /// Conserver l'historique et les solutions d'itération pour la visualisation.
+    pub record_iteration_data: bool,
 }
 
 impl Default for ColGenConfig {
@@ -42,6 +44,7 @@ impl Default for ColGenConfig {
             tolerance: 1e-3,
             max_iterations: 1_000,
             verbose: false,
+            record_iteration_data: false,
         }
     }
 }
@@ -73,9 +76,9 @@ pub struct ColGenResult {
     pub rmp_ms: f64,
     /// Temps cumulé passé au pricing exact et lissé, incluant le certificat final.
     pub pricing_ms: f64,
-    /// Évolution du problème maître et du coût réduit au fil des itérations
+    /// Évolution du maître et des coûts réduits; vide si non demandé.
     pub history: Vec<ColGenIteration>,
-    /// Solutions du maître à afficher au fil des itérations
+    /// Solutions du maître à afficher; vide si non demandé.
     pub frames: Vec<ColGenFrame>,
     /// Temps de calcul total en millisecondes
     pub elapsed_ms: f64,
@@ -256,7 +259,9 @@ pub fn solve_column_generation(
         let lp_sol = rmp.solve_lp()?;
         let rmp_ms = rmp_start.elapsed().as_secs_f64() * 1000.0;
         rmp_ms_total += rmp_ms;
-        frames.push(build_frame(instance, rmp.clusters(), &lp_sol, iterations));
+        if config.record_iteration_data {
+            frames.push(build_frame(instance, rmp.clusters(), &lp_sol, iterations));
+        }
 
         // Étape 2 : Résoudre le sous-problème de pricing pour chaque site j ∈ J
         let pricing_start = Instant::now();
@@ -292,13 +297,15 @@ pub fn solve_column_generation(
         };
         pricing_ms_total += pricing_ms;
 
-        history.push(ColGenIteration {
-            iteration: iterations,
-            lp_objective: lp_sol.objective,
-            min_reduced_cost: min_rc,
-            columns: rmp.clusters().len(),
-            feasible_without_artificials: lp_sol.is_feasible_without_artificials,
-        });
+        if config.record_iteration_data {
+            history.push(ColGenIteration {
+                iteration: iterations,
+                lp_objective: lp_sol.objective,
+                min_reduced_cost: min_rc,
+                columns: rmp.clusters().len(),
+                feasible_without_artificials: lp_sol.is_feasible_without_artificials,
+            });
+        }
 
         if config.verbose {
             println!(
@@ -402,19 +409,21 @@ pub fn solve_column_generation(
     let converged = final_min_reduced_cost >= -config.tolerance;
     let objective_certified = converged || lower_bound_certified;
 
-    let final_iteration = match frames.last() {
-        Some(frame) if frame.columns == rmp.clusters().len() => frame.iteration,
-        Some(frame) => frame.iteration + 1,
-        None => 1,
-    };
-    let final_frame = build_frame(instance, rmp.clusters(), &final_lp, final_iteration);
-    if frames
-        .last()
-        .is_some_and(|frame| frame.columns == rmp.clusters().len())
-    {
-        *frames.last_mut().expect("frame checked above") = final_frame;
-    } else {
-        frames.push(final_frame);
+    if config.record_iteration_data {
+        let final_iteration = match frames.last() {
+            Some(frame) if frame.columns == rmp.clusters().len() => frame.iteration,
+            Some(frame) => frame.iteration + 1,
+            None => 1,
+        };
+        let final_frame = build_frame(instance, rmp.clusters(), &final_lp, final_iteration);
+        if frames
+            .last()
+            .is_some_and(|frame| frame.columns == rmp.clusters().len())
+        {
+            *frames.last_mut().expect("frame checked above") = final_frame;
+        } else {
+            frames.push(final_frame);
+        }
     }
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;

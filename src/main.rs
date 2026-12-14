@@ -1,7 +1,8 @@
 //! Point d’entrée du programme : résout les instances par génération de
-//! colonnes, avec comparaison compacte facultative, puis produit les rapports.
+//! colonnes, avec comparaison compacte et visualisation facultatives.
 //! Contient également les tests d’intégration des instances et des solveurs.
 
+mod benchmarks;
 mod cluster;
 mod colgen;
 mod compact;
@@ -15,6 +16,7 @@ use colgen::{solve_column_generation, ColGenConfig};
 use compact::solve_compact_lp;
 use instance::Instance;
 use pricing::PricingSolver;
+use std::path::PathBuf;
 use visualization::{write_iteration_viewer, write_svg_report};
 
 fn run_benchmark(
@@ -24,16 +26,23 @@ fn run_benchmark(
     column_batch_size: Option<usize>,
     multi_column: bool,
     dual_smoothing: f64,
+    visualize: bool,
+    verbose: bool,
+    quiet: bool,
 ) -> Result<(), String> {
-    println!("==================================================================");
-    println!(
-        "Instance '{}' : |I| = {}, |J| = {}, p = {}",
-        instance.name, instance.num_clients, instance.num_sites, instance.p
-    );
+    if !quiet {
+        println!("==================================================================");
+        println!(
+            "Instance '{}' : |I| = {}, |J| = {}, p = {}",
+            instance.name, instance.num_clients, instance.num_sites, instance.p
+        );
+    }
 
     let compact_lower_bound = if compare_compact {
         let compact_lp = solve_compact_lp(instance)?;
-        println!("  [Compacte LP] objectif = {:8.2}", compact_lp);
+        if !quiet {
+            println!("  [Compacte LP] objectif = {:8.2}", compact_lp);
+        }
         Some(compact_lp)
     } else {
         None
@@ -47,48 +56,57 @@ fn run_benchmark(
         dual_smoothing,
         max_iterations: 1_000_000,
         compact_lower_bound,
-        verbose: true,
+        verbose,
+        record_iteration_data: visualize,
         ..Default::default()
     };
     let cg = solve_column_generation(instance, None, &config)?;
-    let file_name: String = instance
-        .name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let svg_path = format!("visualizations/{file_name}.svg");
-    write_svg_report(instance, &cg, &svg_path)?;
-    let viewer_path = format!("visualizations/{file_name}.html");
-    write_iteration_viewer(instance, &cg, &viewer_path)?;
-
-    println!(
-        "  [ColGen LP] objectif = {:8.2} | Objectif certifié = {} | Pricing convergé = {} | borne compacte = {} | min c_bar final = {:9.5} | Itérations = {} | Colonnes = {} ({:.2} ms; RMP {:.2} ms; pricing {:.2} ms)",
-        cg.lp_objective,
-        cg.objective_certified,
-        cg.converged,
-        cg.lower_bound_certified,
-        cg.final_min_reduced_cost,
-        cg.iterations,
-        cg.total_columns,
-        cg.elapsed_ms,
-        cg.rmp_ms,
-        cg.pricing_ms
-    );
-    println!("  [SVG]       Rapport visuel : {svg_path}");
-    println!("  [HTML]      Itérations interactives : {viewer_path}");
-    let mut site_levels = vec![0.0; instance.num_sites];
-    for (cluster, &weight) in cg.pool.iter().zip(&cg.lp_solution.z_values) {
-        site_levels[cluster.site] += weight;
+    if !quiet {
+        println!(
+            "  [ColGen LP] objectif = {:8.2} | Objectif certifié = {} | Pricing convergé = {} | borne compacte = {} | min c_bar final = {:9.5} | Itérations = {} | Colonnes = {} ({:.2} ms; RMP {:.2} ms; pricing {:.2} ms)",
+            cg.lp_objective,
+            cg.objective_certified,
+            cg.converged,
+            cg.lower_bound_certified,
+            cg.final_min_reduced_cost,
+            cg.iterations,
+            cg.total_columns,
+            cg.elapsed_ms,
+            cg.rmp_ms,
+            cg.pricing_ms
+        );
     }
-    for (site, &level) in site_levels.iter().enumerate() {
-        if level > 1e-6 {
-            println!("              -> Site {} : y = {:.3}", site + 1, level);
+    if visualize {
+        let file_name: String = instance
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let svg_path = format!("visualizations/{file_name}.svg");
+        write_svg_report(instance, &cg, &svg_path)?;
+        let viewer_path = format!("visualizations/{file_name}.html");
+        write_iteration_viewer(instance, &cg, &viewer_path)?;
+        if !quiet {
+            println!("  [SVG]       Rapport visuel : {svg_path}");
+            println!("  [HTML]      Itérations interactives : {viewer_path}");
+        }
+    }
+
+    if !quiet {
+        let mut site_levels = vec![0.0; instance.num_sites];
+        for (cluster, &weight) in cg.pool.iter().zip(&cg.lp_solution.z_values) {
+            site_levels[cluster.site] += weight;
+        }
+        for (site, &level) in site_levels.iter().enumerate() {
+            if level > 1e-6 {
+                println!("              -> Site {} : y = {:.3}", site + 1, level);
+            }
         }
     }
     Ok(())
@@ -100,15 +118,36 @@ fn main() -> Result<(), String> {
     let mut column_batch_size = None;
     let mut multi_column = false;
     let mut dual_smoothing = 1.0;
+    let mut visualize = false;
+    let mut verbose = false;
+    let mut quiet = false;
+    let mut benchmark_series = None;
+    let mut benchmark_output_directory = None;
     let mut path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--compact" {
             compare_compact = true;
+        } else if arg == "--visualize" {
+            visualize = true;
+        } else if arg == "--verbose" {
+            verbose = true;
+        } else if arg == "--quiet" {
+            quiet = true;
+        } else if arg == "--benchmark-series1" || arg == "--benchmark-series2" {
+            if benchmark_series.is_some() {
+                return Err("Une seule série de benchmarks peut être lancée à la fois.".to_string());
+            }
+            benchmark_series = Some(if arg == "--benchmark-series1" { 1 } else { 2 });
+        } else if arg == "--benchmark-output" {
+            let value = args.next().ok_or_else(|| {
+                "L'option --benchmark-output requiert un chemin de dossier.".to_string()
+            })?;
+            benchmark_output_directory = Some(PathBuf::from(value));
         } else if arg == "--pricing" {
             let value = args
                 .next()
-                .ok_or_else(|| "Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [fichier OR-Library p-median]".to_string())?;
+                .ok_or_else(|| "Usage : cargo run -- [--compact] [--visualize] [--verbose|--quiet] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [--benchmark-series1|--benchmark-series2] [--benchmark-output DIR] [fichier OR-Library p-median]".to_string())?;
             pricing_solver = match value.to_str() {
                 Some("auto") => PricingSolver::Auto,
                 Some("dp") => PricingSolver::DynamicProgramming,
@@ -148,8 +187,43 @@ fn main() -> Result<(), String> {
         } else if path.is_none() {
             path = Some(arg);
         } else {
-            return Err("Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [fichier OR-Library p-median]".to_string());
+            return Err("Usage : cargo run -- [--compact] [--visualize] [--verbose|--quiet] [--pricing auto|dp|minknap|milp] [--multi-column] [--batch-size N] [--dual-smoothing W] [--benchmark-series1|--benchmark-series2] [--benchmark-output DIR] [fichier OR-Library p-median]".to_string());
         }
+    }
+    if verbose && quiet {
+        return Err(
+            "Les options --verbose et --quiet ne peuvent pas être utilisées ensemble.".to_string(),
+        );
+    }
+
+    if let Some(series) = benchmark_series {
+        if path.is_some()
+            || compare_compact
+            || pricing_solver != PricingSolver::Auto
+            || column_batch_size.is_some()
+            || multi_column
+            || dual_smoothing != 1.0
+            || visualize
+            || verbose
+            || quiet
+        {
+            return Err(
+                "Les séries de benchmarks définissent leurs propres instances et paramètres."
+                    .to_string(),
+            );
+        }
+        let output_directory =
+            benchmark_output_directory.unwrap_or_else(|| PathBuf::from("benchmark-results"));
+        return match series {
+            1 => benchmarks::run_series_one(&output_directory),
+            2 => benchmarks::run_series_two(&output_directory),
+            _ => unreachable!(),
+        };
+    } else if benchmark_output_directory.is_some() {
+        return Err(
+            "--benchmark-output s'utilise avec --benchmark-series1 ou --benchmark-series2."
+                .to_string(),
+        );
     }
 
     if let Some(path) = path {
@@ -161,6 +235,9 @@ fn main() -> Result<(), String> {
             column_batch_size,
             multi_column,
             dual_smoothing,
+            visualize,
+            verbose,
+            quiet,
         );
     }
 
@@ -173,6 +250,9 @@ fn main() -> Result<(), String> {
         column_batch_size,
         multi_column,
         dual_smoothing,
+        visualize,
+        verbose,
+        quiet,
     )?;
 
     // Exemple 2 : instance euclidienne au format Lorena & Senne
@@ -184,6 +264,9 @@ fn main() -> Result<(), String> {
         column_batch_size,
         multi_column,
         dual_smoothing,
+        visualize,
+        verbose,
+        quiet,
     )?;
 
     Ok(())
@@ -273,7 +356,10 @@ mod tests {
     #[test]
     fn test_colgen_exact_3x2_and_complementary_slackness() {
         let inst = instance_3x2();
-        let config = ColGenConfig::default();
+        let config = ColGenConfig {
+            record_iteration_data: true,
+            ..Default::default()
+        };
         let res = solve_column_generation(&inst, None, &config).unwrap();
 
         assert!(res.converged);
@@ -453,6 +539,7 @@ mod tests {
                     max_iterations: 20,
                     multi_column: true,
                     column_batch_size: Some(batch_size),
+                    record_iteration_data: true,
                     ..Default::default()
                 },
             )
@@ -553,6 +640,8 @@ mod tests {
         let cg = solve_column_generation(&inst, None, &ColGenConfig::default()).unwrap();
 
         assert!(cg.converged);
+        assert!(cg.history.is_empty());
+        assert!(cg.frames.is_empty());
         // La formulation compacte a une relaxation LP lâche (102.0)
         assert!((compact_lp - 102.0).abs() < 1e-6);
         // La décomposition de Dantzig-Wolfe resserre la borne jusqu'à 106.0.
