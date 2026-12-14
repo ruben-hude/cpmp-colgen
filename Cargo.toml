@@ -6,6 +6,8 @@ build = "src/build.rs"
 
 [dependencies]
 good_lp = { version = "1.10", default-features = false, features = ["highs"] }
+highs = "2.4"
+highs-sys = "1.16"
 
 [build-dependencies]
 cc = "1"

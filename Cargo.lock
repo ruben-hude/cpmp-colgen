@@ -88,6 +88,8 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "good_lp",
+ "highs",
+ "highs-sys",
 ]
 
 [[package]]

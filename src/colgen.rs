@@ -16,6 +16,8 @@ pub struct ColGenConfig {
     /// `false` : ajoute uniquement le meilleur cluster global k* (Section 4.6).
     /// `true`  : ajoute tous les clusters de coût réduit négatif (jusqu'à 1 par site j ∈ J).
     pub multi_column: bool,
+    /// Si défini, limite à cette taille le lot des meilleures colonnes exactes négatives.
+    pub column_batch_size: Option<usize>,
     /// Poids des duales courantes dans le lissage utilisé pour guider le pricing.
     /// `1.0` désactive le lissage; le certificat d'arrêt utilise toujours les duales exactes.
     pub dual_smoothing: f64,
@@ -34,6 +36,7 @@ impl Default for ColGenConfig {
         Self {
             pricing_solver: PricingSolver::Auto,
             multi_column: false,
+            column_batch_size: None,
             dual_smoothing: 1.0,
             compact_lower_bound: None,
             tolerance: 1e-3,
@@ -219,6 +222,9 @@ pub fn solve_column_generation(
     {
         return Err("Le poids de lissage dual doit appartenir à ]0, 1].".to_string());
     }
+    if config.column_batch_size == Some(0) {
+        return Err("La taille du lot de colonnes doit être strictement positive.".to_string());
+    }
     if config
         .compact_lower_bound
         .is_some_and(|bound| !bound.is_finite())
@@ -314,7 +320,21 @@ pub fn solve_column_generation(
 
         // Étape 4 : Ajout d'une ou plusieurs colonnes de coût réduit strictement négatif
         let mut added_this_iter = 0;
-        if config.multi_column {
+        if let Some(batch_size) = config.column_batch_size {
+            let mut candidates: Vec<_> = exact_site_results
+                .iter()
+                .filter(|result| {
+                    result.reduced_cost < -config.tolerance
+                        && !rmp.contains_cluster(&result.cluster)
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.reduced_cost.total_cmp(&b.reduced_cost));
+            for result in candidates.into_iter().take(batch_size) {
+                if rmp.add_cluster(result.cluster.clone()) {
+                    added_this_iter += 1;
+                }
+            }
+        } else if config.multi_column {
             for res in &pricing_site_results {
                 if res.reduced_cost < -config.tolerance && rmp.add_cluster(res.cluster.clone()) {
                     added_this_iter += 1;
@@ -329,7 +349,7 @@ pub fn solve_column_generation(
             }
         }
 
-        if added_this_iter == 0 {
+        if added_this_iter == 0 && config.column_batch_size.is_none() {
             // Fall back to the exact pricing columns before reporting a stall.
             if config.multi_column {
                 for res in &exact_site_results {

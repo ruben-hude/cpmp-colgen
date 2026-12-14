@@ -1,1 +1,14 @@
+# Rust build artifacts
 /target/
+
+# Generated documents; keep their Typst sources in version control
+/*.pdf
+
+# Generated visualizations are reproducible from the solver output
+/visualizations/*.html
+/visualizations/*.svg
+
+# Local experiment logs and unpacked history
+/visualizations/log_*.txt
+/visualizations/logs/
+/visualizations/logs.tar.xz

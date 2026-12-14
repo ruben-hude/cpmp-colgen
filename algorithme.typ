@@ -115,14 +115,32 @@ de pricing entiers et refuse les données non représentables exactement plutôt
 que de les arrondir. Cette version de Minknap est réservée à l’usage académique
 non commercial.
 
-Le benchmark active `multi_column = true` et ajoute au plus une colonne par
-site et par itération; la configuration de bibliothèque utilise
-`multi_column = false` par défaut. Le lissage des duales est désactivé par
-défaut (`dual_smoothing = 1.0`) et peut être activé en choisissant une valeur
-plus petite. Le coût réduit minimal est toujours recalculé avec les duales
-exactes avant l’arrêt. Une nouvelle colonne guidée par les duales lissées
-reste admissible dans le maître; le lissage ne constitue pas un certificat
-d’optimalité.
+Le mode par défaut ajoute une seule colonne par itération
+(`multi_column = false`); `multi_column = true` ajoute au plus une colonne
+négative par site. L’option `--batch-size N` sélectionne plutôt jusqu’aux
+`N` meilleures colonnes de coût réduit exact négatif, toutes trouvées à
+l’itération courante. Sur `pmed1`, un lot de 10 a convergé en 411 itérations
+avec 4 179 colonnes et un temps mesuré de 11,0 s; le mode multi-colonne sans
+limite a convergé en 222 itérations avec 8 464 colonnes et 10,9 s. Le lot de 5
+a convergé en 671 itérations, 3 632 colonnes et 13,4 s. Ces mesures suggèrent
+que 10 réduit le pool sans réduire le temps total; le comportement par défaut
+reste inchangé.
+
+Un pool complémentaire issu d’une affectation heuristique sur $p$ sites a
+également été évalué sur `pmed1`. L’ajouter au pool courant conserve la
+certification exacte, mais ralentit la convergence (286 itérations, 11 873
+colonnes, 17,4 s contre 222 itérations, 8 464 colonnes, 10,9 s); le démarrage
+avec ce seul pool n’a pas terminé en 180 s. Cette variante n’est donc pas
+conservée.
+
+Le lissage des duales est désactivé par défaut (`dual_smoothing = 1.0`) et peut
+être activé avec `--dual-smoothing W`. Avec le maître HiGHS incrémental, le
+mode multi-colonne sur `pmed1` a convergé avec $W = 0.5$ en 157 itérations,
+5 899 colonnes et 5,68 s, contre 222 itérations, 8 464 colonnes et 10,87 s
+sans lissage. Ce poids reste optionnel; le choix par défaut n’est pas changé.
+Le coût réduit minimal est toujours recalculé avec les duales exactes avant
+l’arrêt. Une nouvelle colonne guidée par les duales lissées reste admissible
+dans le maître; le lissage ne constitue pas un certificat d’optimalité.
 
 La tolérance par défaut est $10^(-3)$ et la limite est de 1 000 itérations.
 Le certificat standard est $min_j bar(c)_j >= -"tolerance"$. Une borne
@@ -136,6 +154,14 @@ la borne compacte certifie l’objectif sans certifier que le pricing a épuisé
 toutes les colonnes négatives. Si la limite est atteinte sans certificat
 d’objectif, celui-ci reste inconnu; l’objectif du RMP restreint seul n’est pas
 l’optimum garanti du maître complet.
+
+Mesure sur `pmed1` en mode multi-colonne : le pricing exact termine en 222
+itérations (objectif 5 819, coût réduit final environ 0, 8 464 colonnes,
+9,35 s). Avec la borne compacte, la génération s’arrête en 182 itérations
+(objectif 5 819, coût réduit minimal -22,94, 8 206 colonnes, 8,28 s; calcul
+de la relaxation compacte : 0,12 s). Le second mode certifie donc le même
+objectif en environ 8,40 s au total, mais ne certifie pas l’absence d’autres
+colonnes de coût réduit négatif.
 
 == Résultats et visualisation
 
@@ -157,6 +183,8 @@ et écrit leurs rapports SVG et HTML dans `visualizations/`. Une instance OR-Lib
 ```sh
 cargo run -- data/orlib/pmed1.txt
 cargo run -- --compact data/orlib/pmed1.txt
+cargo run -- --batch-size 10 data/orlib/pmed1.txt
+cargo run -- --multi-column --dual-smoothing 0.5 data/orlib/pmed1.txt
 ```
 
 Pour utiliser Minknap sur les instances intégrées :
