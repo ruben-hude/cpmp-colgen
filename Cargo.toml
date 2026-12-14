@@ -9,3 +9,6 @@ good_lp = { version = "1.10", default-features = false, features = ["highs"] }
 
 [build-dependencies]
 cc = "1"
+
+[profile.dev]
+opt-level = 3

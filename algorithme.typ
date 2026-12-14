@@ -115,15 +115,27 @@ de pricing entiers et refuse les données non représentables exactement plutôt
 que de les arrondir. Cette version de Minknap est réservée à l’usage académique
 non commercial.
 
-Par défaut, `multi_column = true` ajoute au plus une colonne négative par site
-et par itération. Avec `multi_column = false`, seule la meilleure colonne
-globale est ajoutée. Les paramètres par défaut sont une tolérance de
-$10^(-6)$ et un maximum de 1 000 itérations. L’arrêt certifié est
-$min_j bar(c)_j >= -"tolerance"$. La valeur de l’objectif LP peut baisser sans
-que le coût réduit minimum soit monotone, car les duales sont recalculées à
-chaque itération. Si aucune nouvelle colonne distincte ne peut être ajoutée,
-le code marque aussi l’exécution convergée comme repli numérique. Si la limite
-d’itérations est atteinte, `converged` reste faux.
+Le benchmark active `multi_column = true` et ajoute au plus une colonne par
+site et par itération; la configuration de bibliothèque utilise
+`multi_column = false` par défaut. Le lissage des duales est désactivé par
+défaut (`dual_smoothing = 1.0`) et peut être activé en choisissant une valeur
+plus petite. Le coût réduit minimal est toujours recalculé avec les duales
+exactes avant l’arrêt. Une nouvelle colonne guidée par les duales lissées
+reste admissible dans le maître; le lissage ne constitue pas un certificat
+d’optimalité.
+
+La tolérance par défaut est $10^(-3)$ et la limite est de 1 000 itérations.
+Le certificat standard est $min_j bar(c)_j >= -"tolerance"$. Une borne
+inférieure valide peut aussi être fournie : si elle coïncide avec l’objectif
+du RMP à la tolérance près, cet objectif est certifié même si des coûts réduits
+restent négatifs. L’option `--compact` calcule la relaxation compacte, qui
+fournit une telle borne inférieure pour le maître de Dantzig-Wolfe. Le rapport
+indique alors séparément si le pricing a convergé (`converged`), si l’objectif
+est certifié (`objective_certified`), et le coût réduit final. L’égalité avec
+la borne compacte certifie l’objectif sans certifier que le pricing a épuisé
+toutes les colonnes négatives. Si la limite est atteinte sans certificat
+d’objectif, celui-ci reste inconnu; l’objectif du RMP restreint seul n’est pas
+l’optimum garanti du maître complet.
 
 == Résultats et visualisation
 
@@ -144,6 +156,7 @@ et écrit leurs rapports SVG et HTML dans `visualizations/`. Une instance OR-Lib
 
 ```sh
 cargo run -- data/orlib/pmed1.txt
+cargo run -- --compact data/orlib/pmed1.txt
 ```
 
 Pour utiliser Minknap sur les instances intégrées :
@@ -154,7 +167,8 @@ cargo run -- --pricing minknap
 
 Les tests se lancent avec `cargo test`. Les tests OR-Library vérifient les
 bornes LP sur `pmed1` à `pmed3` et comparent la génération de colonnes à la
-formulation compacte sur des sous-instances de 12 sommets. La génération de
-colonnes sur `pmed1` complet a atteint la limite de 1 000 itérations sans
-certifier sa convergence lors des essais; une valeur d’objectif proche de la
-référence entière ne remplace donc pas le critère de coût réduit.
+formulation compacte sur des sous-instances de 12 sommets. Sur `pmed1` complet,
+le coût réduit peut rester négatif après
+1 000 itérations. Si l’objectif du RMP rejoint la borne de la relaxation
+compacte, `--compact` certifie alors l’objectif LP sans prétendre que le
+pricing a épuisé toutes les colonnes de coût réduit négatif.

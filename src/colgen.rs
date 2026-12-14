@@ -16,6 +16,11 @@ pub struct ColGenConfig {
     /// `false` : ajoute uniquement le meilleur cluster global k* (Section 4.6).
     /// `true`  : ajoute tous les clusters de coût réduit négatif (jusqu'à 1 par site j ∈ J).
     pub multi_column: bool,
+    /// Poids des duales courantes dans le lissage utilisé pour guider le pricing.
+    /// `1.0` désactive le lissage; le certificat d'arrêt utilise toujours les duales exactes.
+    pub dual_smoothing: f64,
+    /// Borne inférieure valide optionnelle, par exemple la relaxation compacte.
+    pub compact_lower_bound: Option<f64>,
     /// Seuil d'arrêt : on arrête dès que min c_bar_j >= -tolerance
     pub tolerance: f64,
     /// Nombre maximal d'itérations du problème maître
@@ -29,6 +34,8 @@ impl Default for ColGenConfig {
         Self {
             pricing_solver: PricingSolver::Auto,
             multi_column: false,
+            dual_smoothing: 1.0,
+            compact_lower_bound: None,
             tolerance: 1e-3,
             max_iterations: 1_000,
             verbose: false,
@@ -39,7 +46,7 @@ impl Default for ColGenConfig {
 /// Résultat complet de la résolution par génération de colonnes.
 #[derive(Debug, Clone)]
 pub struct ColGenResult {
-    /// Borne inférieure optimale de la relaxation linéaire du problème maître
+    /// Objectif du RMP courant, borne supérieure du maître complet jusqu'à certification.
     pub lp_objective: f64,
     /// Réservoir complet K' des clusters générés
     pub pool: Vec<Cluster>,
@@ -51,8 +58,14 @@ pub struct ColGenResult {
     pub columns_generated: usize,
     /// Nombre total de colonnes dans K' à la fin
     pub total_columns: usize,
-    /// Vrai si le critère d'optimalité c_bar* >= -tolerance a été atteint
+    /// Vrai si le critère exact de coûts réduits a été atteint.
     pub converged: bool,
+    /// Vrai si l'objectif LP est certifié par les coûts réduits ou par une borne inférieure égale.
+    pub objective_certified: bool,
+    /// Vrai si la borne compacte fournie égale l'objectif final du RMP à la tolérance près.
+    pub lower_bound_certified: bool,
+    /// Coût réduit minimal recalculé avec les duales du RMP final.
+    pub final_min_reduced_cost: f64,
     /// Évolution du problème maître et du coût réduit au fil des itérations
     pub history: Vec<ColGenIteration>,
     /// Solutions du maître à afficher au fil des itérations
@@ -78,6 +91,34 @@ pub struct ColGenFrame {
     pub site_levels: Vec<f64>,
     /// Pour chaque client, paires (site, fraction affectée).
     pub allocations: Vec<Vec<(usize, f64)>>,
+}
+
+fn smooth_duals(
+    current: &RmpLpSolution,
+    previous: &RmpLpSolution,
+    current_weight: f64,
+) -> RmpLpSolution {
+    let previous_weight = 1.0 - current_weight;
+    let blend = |current: f64, previous: f64| current_weight * current + previous_weight * previous;
+
+    RmpLpSolution {
+        objective: current.objective,
+        z_values: current.z_values.clone(),
+        alpha: current
+            .alpha
+            .iter()
+            .zip(&previous.alpha)
+            .map(|(&current, &previous)| blend(current, previous))
+            .collect(),
+        beta: blend(current.beta, previous.beta),
+        gamma: current
+            .gamma
+            .iter()
+            .zip(&previous.gamma)
+            .map(|(&current, &previous)| blend(current, previous))
+            .collect(),
+        is_feasible_without_artificials: current.is_feasible_without_artificials,
+    }
 }
 
 fn build_frame(
@@ -168,6 +209,18 @@ pub fn solve_column_generation(
     config: &ColGenConfig,
 ) -> Result<ColGenResult, String> {
     instance.validate()?;
+    if !config.dual_smoothing.is_finite()
+        || config.dual_smoothing <= 0.0
+        || config.dual_smoothing > 1.0
+    {
+        return Err("Le poids de lissage dual doit appartenir à ]0, 1].".to_string());
+    }
+    if config
+        .compact_lower_bound
+        .is_some_and(|bound| !bound.is_finite())
+    {
+        return Err("La borne inférieure compacte doit être finie.".to_string());
+    }
     let start = Instant::now();
 
     let init_pool = match initial_clusters {
@@ -179,9 +232,9 @@ pub fn solve_column_generation(
 
     let mut iterations = 0;
     let mut columns_generated = 0;
-    let mut converged = false;
     let mut history = Vec::new();
     let mut frames = Vec::new();
+    let mut previous_duals: Option<RmpLpSolution> = None;
 
     for iter in 0..config.max_iterations {
         iterations = iter + 1;
@@ -191,9 +244,9 @@ pub fn solve_column_generation(
         frames.push(build_frame(instance, rmp.clusters(), &lp_sol, iterations));
 
         // Étape 2 : Résoudre le sous-problème de pricing pour chaque site j ∈ J
-        let site_results = price_all_sites(instance, &lp_sol, config.pricing_solver)?;
+        let exact_site_results = price_all_sites(instance, &lp_sol, config.pricing_solver)?;
 
-        let min_rc = site_results
+        let min_rc = exact_site_results
             .iter()
             .map(|r| r.reduced_cost)
             .fold(f64::INFINITY, f64::min);
@@ -218,34 +271,70 @@ pub fn solve_column_generation(
         }
 
         // Étape 3 : Critère d'arrêt (c_bar* >= 0)
-        if min_rc >= -config.tolerance {
-            converged = true;
+        let lower_bound_matches = config
+            .compact_lower_bound
+            .is_some_and(|bound| (lp_sol.objective - bound).abs() <= config.tolerance);
+        if min_rc >= -config.tolerance || lower_bound_matches {
             break;
         }
 
         // Étape 4 : Ajout d'une ou plusieurs colonnes de coût réduit strictement négatif
+        let pricing_site_results = match &previous_duals {
+            Some(previous)
+                if config.dual_smoothing < 1.0
+                    && lp_sol.is_feasible_without_artificials
+                    && previous.is_feasible_without_artificials =>
+            {
+                let smoothed = smooth_duals(&lp_sol, previous, config.dual_smoothing);
+                price_all_sites(instance, &smoothed, config.pricing_solver)?
+            }
+            _ => exact_site_results.clone(),
+        };
         let mut added_this_iter = 0;
         if config.multi_column {
-            for res in site_results {
-                if res.reduced_cost < -config.tolerance && rmp.add_cluster(res.cluster) {
+            for res in &pricing_site_results {
+                if res.reduced_cost < -config.tolerance && rmp.add_cluster(res.cluster.clone()) {
                     added_this_iter += 1;
                 }
             }
-        } else if let Some(best) = site_results
-            .into_iter()
+        } else if let Some(best) = pricing_site_results
+            .iter()
             .min_by(|a, b| a.reduced_cost.total_cmp(&b.reduced_cost))
         {
-            if best.reduced_cost < -config.tolerance && rmp.add_cluster(best.cluster) {
+            if best.reduced_cost < -config.tolerance && rmp.add_cluster(best.cluster.clone()) {
                 added_this_iter += 1;
             }
         }
 
         if added_this_iter == 0 {
-            // Aucune nouvelle colonne distincte n'a pu être ajoutée (convergence numérique)
-            converged = true;
+            // Fall back to the exact pricing columns before reporting a stall.
+            if config.multi_column {
+                for res in &exact_site_results {
+                    if res.reduced_cost < -config.tolerance && rmp.add_cluster(res.cluster.clone())
+                    {
+                        added_this_iter += 1;
+                    }
+                }
+            } else if let Some(best) = exact_site_results
+                .iter()
+                .min_by(|a, b| a.reduced_cost.total_cmp(&b.reduced_cost))
+            {
+                if best.reduced_cost < -config.tolerance && rmp.add_cluster(best.cluster.clone()) {
+                    added_this_iter += 1;
+                }
+            }
+        }
+
+        if added_this_iter == 0 {
+            if config.verbose {
+                eprintln!(
+                    "[CG] arrêt sans convergence: coût réduit négatif ({min_rc:.6}) mais aucune nouvelle colonne distincte"
+                );
+            }
             break;
         }
         columns_generated += added_this_iter;
+        previous_duals = Some(lp_sol);
     }
 
     // Résolution finale du RMP continu pour récupérer l'état optimal exact
@@ -256,6 +345,15 @@ pub fn solve_column_generation(
                 .to_string(),
         );
     }
+    let final_min_reduced_cost = price_all_sites(instance, &final_lp, config.pricing_solver)?
+        .iter()
+        .map(|result| result.reduced_cost)
+        .fold(f64::INFINITY, f64::min);
+    let lower_bound_certified = config
+        .compact_lower_bound
+        .is_some_and(|bound| (final_lp.objective - bound).abs() <= config.tolerance);
+    let converged = final_min_reduced_cost >= -config.tolerance;
+    let objective_certified = converged || lower_bound_certified;
 
     let final_iteration = match frames.last() {
         Some(frame) if frame.columns == rmp.clusters().len() => frame.iteration,
@@ -282,6 +380,9 @@ pub fn solve_column_generation(
         columns_generated,
         total_columns: initial_size + columns_generated,
         converged,
+        objective_certified,
+        lower_bound_certified,
+        final_min_reduced_cost,
         history,
         frames,
         elapsed_ms,

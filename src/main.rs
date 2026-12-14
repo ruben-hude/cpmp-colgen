@@ -28,15 +28,20 @@ fn run_benchmark(
         instance.name, instance.num_clients, instance.num_sites, instance.p
     );
 
-    if compare_compact {
+    let compact_lower_bound = if compare_compact {
         let compact_lp = solve_compact_lp(instance)?;
         println!("  [Compacte LP] objectif = {:8.2}", compact_lp);
-    }
+        Some(compact_lp)
+    } else {
+        None
+    };
 
     // Résolution par Génération de Colonnes (Section 4)
     let config = ColGenConfig {
         pricing_solver,
-        multi_column: true,
+        multi_column: false,
+        max_iterations: 1_000_000,
+        compact_lower_bound,
         verbose: true,
         ..Default::default()
     };
@@ -58,8 +63,15 @@ fn run_benchmark(
     write_iteration_viewer(instance, &cg, &viewer_path)?;
 
     println!(
-        "  [ColGen LP] objectif = {:8.2} | Itérations = {} | Colonnes = {} ({:.2} ms)",
-        cg.lp_objective, cg.iterations, cg.total_columns, cg.elapsed_ms
+        "  [ColGen LP] objectif = {:8.2} | Objectif certifié = {} | Pricing convergé = {} | borne compacte = {} | min c_bar final = {:9.5} | Itérations = {} | Colonnes = {} ({:.2} ms)",
+        cg.lp_objective,
+        cg.objective_certified,
+        cg.converged,
+        cg.lower_bound_certified,
+        cg.final_min_reduced_cost,
+        cg.iterations,
+        cg.total_columns,
+        cg.elapsed_ms
     );
     println!("  [SVG]       Rapport visuel : {svg_path}");
     println!("  [HTML]      Itérations interactives : {viewer_path}");
@@ -275,6 +287,12 @@ mod tests {
             let result = solve_column_generation(&instance, None, &config).unwrap();
             assert!(result.converged, "{}: non convergée", instance.name);
             assert!(
+                result.final_min_reduced_cost >= -config.tolerance - 1e-6,
+                "{}: coût réduit final négatif ({})",
+                instance.name,
+                result.final_min_reduced_cost
+            );
+            assert!(
                 result.lp_solution.is_feasible_without_artificials,
                 "{}: variables artificielles non nulles",
                 instance.name
@@ -336,6 +354,30 @@ mod tests {
             .map(|price| price.reduced_cost)
             .fold(f64::INFINITY, f64::min);
         assert!(min_rc < -1e-6);
+        assert!((result.final_min_reduced_cost - min_rc).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_pmed1_compact_bound_certifies_lp_objective() {
+        let instance = Instance::from_orlib_pmedian("data/orlib/pmed1.txt").unwrap();
+        let compact_lower_bound = solve_compact_lp(&instance).unwrap();
+        let result = solve_column_generation(
+            &instance,
+            None,
+            &ColGenConfig {
+                max_iterations: 1_000_000,
+                multi_column: true,
+                dual_smoothing: 0.5,
+                compact_lower_bound: Some(compact_lower_bound),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(result.objective_certified);
+        assert!(!result.converged);
+        assert!(result.lower_bound_certified);
+        assert!((result.lp_objective - compact_lower_bound).abs() < 1e-3);
+        assert!(result.final_min_reduced_cost < -1e-3);
     }
 
     #[test]
