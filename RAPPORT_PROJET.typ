@@ -152,6 +152,22 @@ $overline(c)_k = c_k - sum_(i in S_k) alpha_i - beta - gamma_j$. À chaque
 itération, le RMP fournit des duales; le pricing cherche des clusters de coût
 réduit négatif. Ils sont ajoutés au pool, puis le RMP est résolu.
 
+=== Choix du solveur de pricing : programmation dynamique ou Minknap
+
+Le backend `auto` utilise la programmation dynamique lorsque les capacités et
+les demandes sont entières et que la capacité ne dépasse pas 100 000; sinon, il
+utilise le MILP HiGHS. La programmation dynamique accepte les profits
+fractionnaires issus des duales, sans les arrondir. Minknap est disponible avec
+`--pricing minknap`, mais exige que capacités, demandes et profits de pricing
+soient entiers. Or ces profits valent $alpha_i - w_i d_(i,j)$ et les duales
+$alpha_i$ sont généralement fractionnaires. Dans ce cas, le backend refuse les
+valeurs au lieu de les arrondir, car un arrondi pourrait changer le meilleur
+sous-ensemble et compromettre le certificat exact de coût réduit. Minknap peut
+donc être intéressant pour des données compatibles, mais son efficacité n'a
+pas été établie sur les duales fractionnaires de ce projet. Le profilage réalisé
+sur `pmed1` montrait par ailleurs que le pricing ne représentait qu'une petite
+part du temps total, dominé par le maître restreint.
+
 #figure(
   block(
     width: 100%,
