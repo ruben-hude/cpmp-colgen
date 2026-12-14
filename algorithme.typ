@@ -126,6 +126,13 @@ a convergé en 671 itérations, 3 632 colonnes et 13,4 s. Ces mesures suggèrent
 que 10 réduit le pool sans réduire le temps total; le comportement par défaut
 reste inchangé.
 
+Un pool complémentaire issu d’une affectation heuristique sur $p$ sites a
+également été évalué sur `pmed1`. L’ajouter au pool courant conserve la
+certification exacte, mais ralentit la convergence (286 itérations, 11 873
+colonnes, 17,4 s contre 222 itérations, 8 464 colonnes, 10,9 s); le démarrage
+avec ce seul pool n’a pas terminé en 180 s. Cette variante n’est donc pas
+conservée.
+
 Le lissage des duales est désactivé par défaut (`dual_smoothing = 1.0`) et peut
 être activé en choisissant une valeur plus petite. Le coût réduit minimal est
 toujours recalculé avec les duales exactes avant l’arrêt. Une nouvelle colonne
