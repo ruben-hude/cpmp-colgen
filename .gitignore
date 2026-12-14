@@ -1,1 +1,14 @@
+# Rust build artifacts
 /target/
+
+# Generated Typst report preview; keep the .typ source in version control
+/RAPPORT_PROJET.pdf
+
+# Per-instance visualizations are reproducible from the solver output
+/visualizations/pmed*.html
+/visualizations/pmed*.svg
+
+# Local experiment logs and unpacked history
+/visualizations/log_*.txt
+/visualizations/logs/
+/visualizations/logs.tar.xz
