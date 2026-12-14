@@ -1,0 +1,11 @@
+[package]
+name = "cpmp_colgen"
+version = "0.1.0"
+edition = "2021"
+build = "src/build.rs"
+
+[dependencies]
+good_lp = { version = "1.10", default-features = false, features = ["highs"] }
+
+[build-dependencies]
+cc = "1"

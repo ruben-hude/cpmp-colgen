@@ -1,0 +1,160 @@
+#set page(paper: "a4", margin: 22mm)
+#set text(size: 10pt)
+#set par(justify: true, leading: 0.65em)
+
+= Résolution du problème de localisation
+
+Ce document décrit l’implémentation présente dans ce projet : les données
+chargées, les modèles effectivement résolus, les échanges entre le problème
+maître et le pricing, ainsi que les résultats produits. Il ne détaille pas la
+théorie générale de la génération de colonnes.
+
+== Problème traité
+
+L’instance contient un ensemble de clients $I$, un ensemble de sites candidats
+$J$, un nombre exact $p$ de sites à ouvrir, les demandes $w_i$, les capacités
+$C_j$, les coûts fixes $f_j$ et les coûts unitaires $d_(i,j)$. Le coût d’affecter
+le client $i$ au site $j$ est $w_i d_(i,j)$.
+
+La formulation compacte utilise des variables d’ouverture $y_j$ et
+d’affectation $x_(i,j)$, toutes deux continues entre 0 et 1 :
+
+$ min sum_(j in J) f_j y_j + sum_(i in I) sum_(j in J) w_i d_(i,j) x_(i,j) $
+
+avec une affectation complète de chaque client, exactement $p$ unités
+d’ouverture, le lien $x_(i,j) <= y_j$ et les contraintes de capacité
+$sum_i w_i x_(i,j) <= C_j y_j$. Cette formulation est résolue comme un
+programme linéaire par HiGHS. Le maître restreint est lui aussi continu :
+aucune résolution entière finale n’est lancée.
+
+== Chargement et validation des instances
+
+Les données sont normalisées dans `Instance` (`src/instance.rs`) :
+
+- `from_general_format` lit `n_clients n_sites p`, puis une capacité et un coût
+  fixe par site, puis la demande et les coûts vers chaque site pour chaque
+  client.
+- `from_lorena_senne` lit des coordonnées, capacités et demandes. Il suppose
+  que clients et sites sont les mêmes points, que les coûts fixes sont nuls,
+  et calcule les distances euclidiennes arrondies vers le bas.
+- `from_orlib_pmedian` lit le format graphe de Brunel/OR-Library, calcule les
+  plus courts chemins par Floyd–Warshall, puis représente le problème
+  non capacitaire avec demande unitaire, capacité $n$ à chaque site et coûts
+  fixes nuls.
+
+`Instance::validate` vérifie les dimensions, $1 <= p <= |J|$ et que la demande
+totale ne dépasse pas la somme des $p$ plus grandes capacités. Les distances
+OR-Library sont symétriques; en cas d’arête répétée, la dernière valeur lue est
+utilisée, conformément aux indications du jeu de données.
+
+Les fichiers `data/orlib/pmed1.txt` à `pmed3.txt` proviennent de
+#link("https://people.brunel.ac.uk/~mastjjb/jeb/orlib/pmedinfo.html")[OR-Library].
+
+== Colonnes et problème maître
+
+Une colonne `Cluster` (`src/cluster.rs`) est un couple formé d’un site $j$ et
+d’un sous-ensemble de clients admissible pour sa capacité. Sa valeur est
+$f_j + sum_(i in S) w_i d_(i,j)$. Les indices des clients sont triés et
+dédoublonnés lors de sa création.
+
+Le réservoir initial (`generate_initial_clusters`, `src/colgen.rs`) est
+construit ainsi :
+
+1. pour chaque site, les clients sont parcourus par distance croissante et
+   ajoutés gloutonnement tant que la capacité le permet ;
+2. pour chaque client, des colonnes singleton sont ajoutées vers ses deux
+   sites les plus proches, si elles sont admissibles ;
+3. les colonnes identiques sont éliminées.
+
+Dans `RestrictedMasterProblem` (`src/rmp.rs`), chaque colonne reçoit une
+Les variables de décision du maître ne sont donc pas les $x_(i,j)$ de la
+formulation compacte : chaque colonne $k$ représente un cluster
+$(j_k, S_k)$, c’est-à-dire un site et un sous-ensemble admissible de clients,
+et reçoit une variable continue $z_k >= 0$. Pour une solution entière, les
+clusters sélectionnés couvrent chaque client exactement une fois : leurs
+ensembles de clients forment une partition de $I$, sur $p$ sites distincts.
+
+Ici, le maître est résolu en relaxation linéaire et les $z_k$ peuvent être
+fractionnaires. Il impose la couverture exacte pondérée de chaque client, un
+total de $p$ unités de clusters et au plus une unité par site. La solution
+fractionnaire n’est donc pas nécessairement une partition littérale : un
+client peut être réparti entre plusieurs clusters via leurs poids $z_k$. Les
+variables artificielles de couverture et de cardinalité rendent le premier
+maître résoluble; elles coûtent `BIG_M = 10^7`. Après la génération, leur somme
+doit être inférieure à $10^(-6)$, sinon la résolution retourne une erreur.
+
+Les valeurs $x_(i,j)$ et $y_j$ ne sont pas des variables du maître de
+génération de colonnes; elles se déduisent de ses variables $z_k$. Le niveau
+d’ouverture d’un site est $y_j = sum_(k: "site"(k)=j) z_k$ et l’affectation
+fractionnaire d’un client à un site est
+$x_(i,j) = sum_(k: i in S_k, "site"(k)=j) z_k$.
+
+== Pricing et cycle d’exécution
+
+À chaque itération, `solve_column_generation` (`src/colgen.rs`) :
+
+1. résout le maître restreint en LP et extrait les duales $alpha_i$, $beta$ et
+   $gamma_j$ ;
+2. résout un sous-problème de pricing pour chaque site ;
+3. ajoute les colonnes de coût réduit négatif qui ne sont pas déjà présentes ;
+4. répète jusqu’au critère d’arrêt ou à la limite d’itérations ;
+5. résout une dernière fois le maître continu et renvoie ses valeurs.
+
+Pour un site $j$, le pricing sélectionne un sous-ensemble admissible en
+minimisant
+
+$ f_j - beta - gamma_j + sum_(i in S) (w_i d_(i,j) - alpha_i) $
+
+sous la contrainte de capacité. `PricingSolver::Auto` choisit la programmation
+dynamique lorsque capacités et demandes sont entières et la capacité ne dépasse
+pas 100 000; sinon, il utilise un MILP HiGHS. Les variables binaires éventuelles
+de ce MILP servent uniquement à choisir les clients d’une colonne : elles ne
+rendent pas entière la solution du maître.
+Le backend `Minknap` peut être demandé explicitement; il exige aussi des profits
+de pricing entiers et refuse les données non représentables exactement plutôt
+que de les arrondir. Cette version de Minknap est réservée à l’usage académique
+non commercial.
+
+Par défaut, `multi_column = true` ajoute au plus une colonne négative par site
+et par itération. Avec `multi_column = false`, seule la meilleure colonne
+globale est ajoutée. Les paramètres par défaut sont une tolérance de
+$10^(-6)$ et un maximum de 1 000 itérations. L’arrêt certifié est
+$min_j bar(c)_j >= -"tolerance"$. La valeur de l’objectif LP peut baisser sans
+que le coût réduit minimum soit monotone, car les duales sont recalculées à
+chaque itération. Si aucune nouvelle colonne distincte ne peut être ajoutée,
+le code marque aussi l’exécution convergée comme repli numérique. Si la limite
+d’itérations est atteinte, `converged` reste faux.
+
+== Résultats et visualisation
+
+`run_benchmark` (`src/main.rs`) compare les objectifs LP de la formulation
+compacte et de la génération de colonnes. Il affiche aussi les niveaux
+$y_j$ non nuls. Le rapport SVG (`src/visualization.rs`) contient l’évolution de
+l’objectif LP et du coût réduit minimum, le nombre de colonnes, l’état de
+faisabilité et des barres d’ouverture et d’affectation fractionnaires.
+Un rapport HTML interactif, écrit à côté du SVG, permet de parcourir les
+solutions du maître à chaque itération avec un curseur. Les clients sont placés
+à gauche et les entrepôts à droite, à des positions fixes; les liaisons
+colorées montrent les affectations fractionnaires et leur épaisseur indique
+leur poids.
+
+L’exécution sans argument utilise les deux petites instances du dossier `data`
+et écrit leurs rapports SVG et HTML dans `visualizations/`. Une instance OR-Library peut
+être passée directement, par exemple :
+
+```sh
+cargo run -- data/orlib/pmed1.txt
+```
+
+Pour utiliser Minknap sur les instances intégrées :
+
+```sh
+cargo run -- --pricing minknap
+```
+
+Les tests se lancent avec `cargo test`. Les tests OR-Library vérifient les
+bornes LP sur `pmed1` à `pmed3` et comparent la génération de colonnes à la
+formulation compacte sur des sous-instances de 12 sommets. La génération de
+colonnes sur `pmed1` complet a atteint la limite de 1 000 itérations sans
+certifier sa convergence lors des essais; une valeur d’objectif proche de la
+référence entière ne remplace donc pas le critère de coût réduit.
