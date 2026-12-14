@@ -21,6 +21,7 @@ fn run_benchmark(
     instance: &Instance,
     compare_compact: bool,
     pricing_solver: PricingSolver,
+    column_batch_size: Option<usize>,
 ) -> Result<(), String> {
     println!("==================================================================");
     println!(
@@ -40,6 +41,7 @@ fn run_benchmark(
     let config = ColGenConfig {
         pricing_solver,
         multi_column: false,
+        column_batch_size,
         max_iterations: 1_000_000,
         compact_lower_bound,
         verbose: true,
@@ -92,6 +94,7 @@ fn run_benchmark(
 fn main() -> Result<(), String> {
     let mut compare_compact = false;
     let mut pricing_solver = PricingSolver::Auto;
+    let mut column_batch_size = None;
     let mut path = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -100,7 +103,7 @@ fn main() -> Result<(), String> {
         } else if arg == "--pricing" {
             let value = args
                 .next()
-                .ok_or_else(|| "Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [fichier OR-Library p-median]".to_string())?;
+                .ok_or_else(|| "Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--batch-size N] [fichier OR-Library p-median]".to_string())?;
             pricing_solver = match value.to_str() {
                 Some("auto") => PricingSolver::Auto,
                 Some("dp") => PricingSolver::DynamicProgramming,
@@ -112,25 +115,47 @@ fn main() -> Result<(), String> {
                     )
                 }
             };
+        } else if arg == "--batch-size" {
+            let value = args.next().ok_or_else(|| {
+                "L'option --batch-size requiert un entier strictement positif.".to_string()
+            })?;
+            let size = value
+                .to_str()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&size| size > 0)
+                .ok_or_else(|| {
+                    "L'option --batch-size requiert un entier strictement positif.".to_string()
+                })?;
+            column_batch_size = Some(size);
         } else if path.is_none() {
             path = Some(arg);
         } else {
-            return Err("Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [fichier OR-Library p-median]".to_string());
+            return Err("Usage : cargo run -- [--compact] [--pricing auto|dp|minknap|milp] [--batch-size N] [fichier OR-Library p-median]".to_string());
         }
     }
 
     if let Some(path) = path {
         let instance = Instance::from_orlib_pmedian(path)?;
-        return run_benchmark(&instance, compare_compact, pricing_solver);
+        return run_benchmark(
+            &instance,
+            compare_compact,
+            pricing_solver,
+            column_batch_size,
+        );
     }
 
     // Exemple 1 : instance avec saut d'intégralité dans la formulation compacte (102 vs 106)
     let inst_6x4 = Instance::from_general_format("data/mini_general.txt")?;
-    run_benchmark(&inst_6x4, compare_compact, pricing_solver)?;
+    run_benchmark(
+        &inst_6x4,
+        compare_compact,
+        pricing_solver,
+        column_batch_size,
+    )?;
 
     // Exemple 2 : instance euclidienne au format Lorena & Senne
     let inst_ls = Instance::from_lorena_senne("data/mini_pmedcap.txt")?;
-    run_benchmark(&inst_ls, compare_compact, pricing_solver)?;
+    run_benchmark(&inst_ls, compare_compact, pricing_solver, column_batch_size)?;
 
     Ok(())
 }
@@ -382,6 +407,68 @@ mod tests {
             result.rmp_ms,
             result.pricing_ms
         );
+        assert!(result.lp_solution.is_feasible_without_artificials);
+        assert!((result.lp_objective - 5819.0).abs() < 1e-6);
+        assert!(result.final_min_reduced_cost >= -1e-3);
+    }
+
+    #[test]
+    fn test_bounded_column_batches_respect_limit_and_exact_pricing() {
+        let instance = Instance::from_orlib_pmedian("data/orlib/pmed1.txt").unwrap();
+
+        for batch_size in [5, 10] {
+            let result = solve_column_generation(
+                &instance,
+                None,
+                &ColGenConfig {
+                    max_iterations: 20,
+                    multi_column: true,
+                    column_batch_size: Some(batch_size),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            assert!(!result.converged);
+            assert!(result.final_min_reduced_cost < -1e-3);
+            for window in result.history.windows(2) {
+                assert!(
+                    window[1].columns - window[0].columns <= batch_size,
+                    "batch {batch_size} added too many columns in one iteration"
+                );
+            }
+            assert!(
+                result.total_columns - result.history.last().unwrap().columns <= batch_size,
+                "batch {batch_size} exceeded its final iteration limit"
+            );
+        }
+
+        let invalid = solve_column_generation(
+            &instance,
+            None,
+            &ColGenConfig {
+                column_batch_size: Some(0),
+                ..Default::default()
+            },
+        );
+        assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn test_pmed1_batch_10_converges_with_exact_pricing() {
+        let instance = Instance::from_orlib_pmedian("data/orlib/pmed1.txt").unwrap();
+        let result = solve_column_generation(
+            &instance,
+            None,
+            &ColGenConfig {
+                multi_column: true,
+                column_batch_size: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(result.converged);
         assert!(result.lp_solution.is_feasible_without_artificials);
         assert!((result.lp_objective - 5819.0).abs() < 1e-6);
         assert!(result.final_min_reduced_cost >= -1e-3);

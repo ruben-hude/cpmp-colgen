@@ -115,14 +115,22 @@ de pricing entiers et refuse les données non représentables exactement plutôt
 que de les arrondir. Cette version de Minknap est réservée à l’usage académique
 non commercial.
 
-Le benchmark active `multi_column = true` et ajoute au plus une colonne par
-site et par itération; la configuration de bibliothèque utilise
-`multi_column = false` par défaut. Le lissage des duales est désactivé par
-défaut (`dual_smoothing = 1.0`) et peut être activé en choisissant une valeur
-plus petite. Le coût réduit minimal est toujours recalculé avec les duales
-exactes avant l’arrêt. Une nouvelle colonne guidée par les duales lissées
-reste admissible dans le maître; le lissage ne constitue pas un certificat
-d’optimalité.
+Le mode par défaut ajoute une seule colonne par itération
+(`multi_column = false`); `multi_column = true` ajoute au plus une colonne
+négative par site. L’option `--batch-size N` sélectionne plutôt jusqu’aux
+`N` meilleures colonnes de coût réduit exact négatif, toutes trouvées à
+l’itération courante. Sur `pmed1`, un lot de 10 a convergé en 411 itérations
+avec 4 179 colonnes et un temps mesuré de 11,0 s; le mode multi-colonne sans
+limite a convergé en 222 itérations avec 8 464 colonnes et 10,9 s. Le lot de 5
+a convergé en 671 itérations, 3 632 colonnes et 13,4 s. Ces mesures suggèrent
+que 10 réduit le pool sans réduire le temps total; le comportement par défaut
+reste inchangé.
+
+Le lissage des duales est désactivé par défaut (`dual_smoothing = 1.0`) et peut
+être activé en choisissant une valeur plus petite. Le coût réduit minimal est
+toujours recalculé avec les duales exactes avant l’arrêt. Une nouvelle colonne
+guidée par les duales lissées reste admissible dans le maître; le lissage ne
+constitue pas un certificat d’optimalité.
 
 La tolérance par défaut est $10^(-3)$ et la limite est de 1 000 itérations.
 Le certificat standard est $min_j bar(c)_j >= -"tolerance"$. Une borne
@@ -157,6 +165,7 @@ et écrit leurs rapports SVG et HTML dans `visualizations/`. Une instance OR-Lib
 ```sh
 cargo run -- data/orlib/pmed1.txt
 cargo run -- --compact data/orlib/pmed1.txt
+cargo run -- --batch-size 10 data/orlib/pmed1.txt
 ```
 
 Pour utiliser Minknap sur les instances intégrées :
