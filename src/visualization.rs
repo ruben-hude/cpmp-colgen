@@ -12,6 +12,7 @@ const COLORS: [&str; 12] = [
     "#9c755f", "#bab0ab", "#2f4b7c", "#a05195",
 ];
 
+/// Écrit le rapport SVG de la solution de génération de colonnes.
 pub fn write_svg_report(
     instance: &Instance,
     result: &ColGenResult,
@@ -29,6 +30,7 @@ pub fn write_svg_report(
         .map_err(|e| format!("Impossible d'écrire {}: {e}", path.display()))
 }
 
+/// Écrit le visualiseur HTML des solutions enregistrées à chaque itération.
 pub fn write_iteration_viewer(
     instance: &Instance,
     result: &ColGenResult,

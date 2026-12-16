@@ -1,3 +1,5 @@
+//! Fournit une interface sûre au solveur de sac à dos MINKNAP écrit en C.
+
 use std::ffi::{c_int, c_long, c_void};
 
 unsafe extern "C" {
@@ -13,6 +15,9 @@ unsafe extern "C" {
     ) -> c_long;
 }
 
+/// Résout un problème de sac à dos 0-1 avec des profits, poids et capacité entiers.
+///
+/// Retourne le profit maximal et un booléen par objet indiquant sa sélection.
 pub fn solve(
     profits: &[c_int],
     weights: &[c_int],

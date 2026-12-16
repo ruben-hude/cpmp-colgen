@@ -4,19 +4,19 @@
 
 use crate::instance::Instance;
 
-/// Représente une colonne k = (site, S) du problème maître (Section 3.1 - 3.3).
+/// Représente une colonne du problème maître : un site et un sous-ensemble de clients.
 #[derive(Debug, Clone)]
 pub struct Cluster {
-    /// Indice du site candidat j ∈ J associé au cluster
+    /// Indice du site candidat j ∈ J associé au cluster.
     pub site: usize,
-    /// Liste triée des indices des clients i ∈ S desservis par ce cluster
+    /// Liste triée des indices des clients i ∈ S desservis par ce cluster.
     pub clients: Vec<usize>,
-    /// Coût c_k = f_j + sum_{i ∈ S} w_i * d_{ij}
+    /// Coût c_k = f_j + sum_{i ∈ S} w_i * d_{ij}.
     pub cost: f64,
 }
 
 impl Cluster {
-    /// Construit un cluster en vérifiant la contrainte de capacité locale : ∑_{i ∈ S} w_i ≤ C_j.
+    /// Construit une colonne admissible et vérifie sa contrainte de capacité.
     pub fn try_new(
         instance: &Instance,
         site: usize,
@@ -49,13 +49,7 @@ impl Cluster {
         })
     }
 
-    /// Indique si le client `i` appartient à S_k.
-    #[inline]
-    pub fn covers_client(&self, i: usize) -> bool {
-        self.clients.binary_search(&i).is_ok()
-    }
-
-    /// Vérifie si deux clusters représentent exactement la même colonne (même site et mêmes clients).
+    /// Vérifie si deux clusters représentent la même colonne (site et clients identiques).
     #[inline]
     pub fn same_column(&self, other: &Cluster) -> bool {
         self.site == other.site && self.clients == other.clients

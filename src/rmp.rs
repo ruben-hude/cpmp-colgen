@@ -9,7 +9,7 @@ use highs_sys::{kHighsStatusError, HighsInt, Highs_addCol, Highs_run};
 
 const BIG_M: f64 = 1e7;
 
-/// Résultat de la résolution de la relaxation linéaire du RMP (équations 13-17).
+/// Résultat de la résolution de la relaxation linéaire du maître restreint.
 #[derive(Debug, Clone)]
 pub struct RmpLpSolution {
     /// Valeur de la fonction objectif (hors pénalités artificielles)
@@ -27,7 +27,7 @@ pub struct RmpLpSolution {
 }
 
 impl RmpLpSolution {
-    /// Calcule le coût réduit d'un cluster k = (site, clients) (Section 4.2) :
+    /// Calcule le coût réduit d'un cluster k = (site, clients) :
     /// c_bar_k = c_k - ∑_{i ∈ S_k} α_i - β - γ_{j_k}
     pub fn reduced_cost(&self, cluster: &Cluster) -> f64 {
         let sum_alpha: f64 = cluster.clients.iter().map(|&i| self.alpha[i]).sum();

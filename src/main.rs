@@ -48,7 +48,6 @@ fn run_benchmark(
         None
     };
 
-    // Résolution par Génération de Colonnes (Section 4)
     let config = ColGenConfig {
         pricing_solver,
         multi_column,
@@ -335,18 +334,23 @@ mod tests {
         let milp_res = price_all_sites(&inst, &lp_sol, PricingSolver::Milp).unwrap();
         let minknap_res = price_all_sites(&inst, &lp_sol, PricingSolver::Minknap).unwrap();
 
-        for ((dp, milp), minknap) in dp_res.iter().zip(milp_res.iter()).zip(minknap_res.iter()) {
+        for (site, ((dp, milp), minknap)) in dp_res
+            .iter()
+            .zip(milp_res.iter())
+            .zip(minknap_res.iter())
+            .enumerate()
+        {
             assert!(
                 (dp.reduced_cost - milp.reduced_cost).abs() < 1e-6,
                 "Site {}: DP c_bar = {} != MILP c_bar = {}",
-                dp.site,
+                site,
                 dp.reduced_cost,
                 milp.reduced_cost
             );
             assert!(
                 (dp.reduced_cost - minknap.reduced_cost).abs() < 1e-6,
                 "Site {}: DP c_bar = {} != Minknap c_bar = {}",
-                dp.site,
+                site,
                 dp.reduced_cost,
                 minknap.reduced_cost
             );
@@ -482,11 +486,11 @@ mod tests {
         .unwrap();
         let milp = price_all_sites(&instance, &result.lp_solution, PricingSolver::Milp).unwrap();
 
-        for (dp_site, milp_site) in dp.iter().zip(&milp) {
+        for (site, (dp_site, milp_site)) in dp.iter().zip(&milp).enumerate() {
             assert!(
                 (dp_site.reduced_cost - milp_site.reduced_cost).abs() < 1e-6,
                 "site {}: DP={} != MILP={}",
-                dp_site.site,
+                site,
                 dp_site.reduced_cost,
                 milp_site.reduced_cost
             );
@@ -654,14 +658,12 @@ mod tests {
     fn test_single_vs_multi_column_and_cold_start() {
         let inst = instance_6x4_with_gap();
 
-        // 1. Stratégie stricte du polycopié (1 seule colonne ajoutée par itération)
         let single_cfg = ColGenConfig {
             multi_column: false,
             ..Default::default()
         };
         let res_single = solve_column_generation(&inst, None, &single_cfg).unwrap();
 
-        // 2. Démarrage à froid (réservoir initial vide, guidé uniquement par variables artificielles)
         let res_cold =
             solve_column_generation(&inst, Some(vec![]), &ColGenConfig::default()).unwrap();
 

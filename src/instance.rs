@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-/// Données d'une instance du problème du p-médian capacitaire avec coûts fixes (Section 1.1).
+/// Données d'une instance du problème du p-médian capacitaire avec coûts fixes.
 #[derive(Debug, Clone)]
 pub struct Instance {
     pub name: String,
@@ -21,7 +21,7 @@ pub struct Instance {
     pub fixed_costs: Vec<f64>,
     /// Capacité maximale C_j pour chaque site j ∈ J
     pub capacities: Vec<f64>,
-    /// Distance / coût unitaire d_{ij} (indexé [i][j], i ∈ I, j ∈ J)
+    /// Coût unitaire d_{ij}, indexé par `[i][j]` pour i ∈ I et j ∈ J.
     pub distances: Vec<Vec<f64>>,
 }
 
@@ -147,7 +147,7 @@ impl Instance {
 
     /// Charge un benchmark p-médian non capacitaire d'OR-Library (format Beasley).
     /// Les distances d'affectation sont les plus courts chemins calculés par Floyd-Warshall.
-    /// Source: https://people.brunel.ac.uk/~mastjjb/jeb/orlib/pmedinfo.html
+    /// Source : <https://people.brunel.ac.uk/~mastjjb/jeb/orlib/pmedinfo.html>
     pub fn from_orlib_pmedian<P: AsRef<Path>>(path: P) -> Result<Self, String> {
         let content =
             fs::read_to_string(&path).map_err(|e| format!("Erreur lecture fichier: {e}"))?;

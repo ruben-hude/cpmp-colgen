@@ -8,12 +8,12 @@ use crate::pricing::{price_all_sites, PricingSolver};
 use crate::rmp::{RestrictedMasterProblem, RmpLpSolution};
 use std::time::Instant;
 
-/// Paramètres de l'algorithme de génération de colonnes (Section 4).
+/// Paramètres de l'algorithme de génération de colonnes.
 #[derive(Debug, Clone)]
 pub struct ColGenConfig {
     /// Méthode utilisée pour résoudre les sous-problèmes de sac à dos
     pub pricing_solver: PricingSolver,
-    /// `false` : ajoute uniquement le meilleur cluster global k* (Section 4.6).
+    /// `false` : ajoute uniquement le meilleur cluster global k*.
     /// `true`  : ajoute tous les clusters de coût réduit négatif (jusqu'à 1 par site j ∈ J).
     pub multi_column: bool,
     /// Si défini, limite à cette taille le lot des meilleures colonnes exactes négatives.
@@ -86,18 +86,27 @@ pub struct ColGenResult {
 
 #[derive(Debug, Clone)]
 pub struct ColGenIteration {
+    /// Numéro de l’itération.
     pub iteration: usize,
+    /// Valeur objectif du maître restreint.
     pub lp_objective: f64,
+    /// Coût réduit minimal trouvé au pricing.
     pub min_reduced_cost: f64,
+    /// Nombre de colonnes présentes dans le maître restreint.
     pub columns: usize,
+    /// Indique si la solution n’utilise aucune variable artificielle.
     pub feasible_without_artificials: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ColGenFrame {
+    /// Numéro de l’itération représentée.
     pub iteration: usize,
+    /// Valeur objectif du maître restreint.
     pub lp_objective: f64,
+    /// Nombre de colonnes présentes dans le maître restreint.
     pub columns: usize,
+    /// Niveau d’ouverture fractionnaire de chaque site.
     pub site_levels: Vec<f64>,
     /// Pour chaque client, paires (site, fraction affectée).
     pub allocations: Vec<Vec<(usize, f64)>>,
@@ -212,7 +221,7 @@ pub fn generate_initial_clusters(instance: &Instance) -> Vec<Cluster> {
     clusters
 }
 
-/// Exécute l'algorithme complet de génération de colonnes (Section 4.1 - 4.6).
+/// Exécute l'algorithme complet de génération de colonnes.
 pub fn solve_column_generation(
     instance: &Instance,
     initial_clusters: Option<Vec<Cluster>>,
@@ -357,7 +366,7 @@ pub fn solve_column_generation(
         }
 
         if added_this_iter == 0 && config.column_batch_size.is_none() {
-            // Fall back to the exact pricing columns before reporting a stall.
+            // Réutilise les colonnes exactes avant de signaler un blocage.
             if config.multi_column {
                 for res in &exact_site_results {
                     if res.reduced_cost < -config.tolerance && rmp.add_cluster(res.cluster.clone())

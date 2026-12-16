@@ -1,3 +1,5 @@
+//! Compile le solveur C MINKNAP et configure ses dépendances de liaison.
+
 fn main() {
     cc::Build::new()
         .file("vendor/minknap/minknap.c")

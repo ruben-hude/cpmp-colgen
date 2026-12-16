@@ -10,24 +10,25 @@ use good_lp::solvers::highs::highs;
 use good_lp::{constraint, variables, Expression, Solution, SolverModel, Variable};
 use std::ffi::c_int;
 
-/// Stratégie de résolution du sous-problème de pricing (sac à dos 0-1, Section 4.6).
+/// Stratégie de résolution du sous-problème de pricing (sac à dos 0-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PricingSolver {
     /// Programmation dynamique si w_i et C_j sont entiers et C_j <= 100_000, sinon MILP.
     Auto,
     /// Programmation dynamique exacte en O(|I| * C_j) (capacités et demandes entières).
     DynamicProgramming,
-    /// MINKNAP exact; requires integer capacities, demands, and pricing profits.
+    /// Solveur exact Minknap, qui requiert des capacités, demandes et profits entiers.
     Minknap,
-    /// Résolution par solveur MILP HiGHS (équations 18-20).
+    /// Résolution par le solveur MILP HiGHS.
     Milp,
 }
 
 /// Résultat du sous-problème de pricing pour un site candidat j ∈ J.
 #[derive(Debug, Clone)]
 pub struct SitePricingResult {
-    pub site: usize,
+    /// Coût réduit minimal trouvé pour ce site.
     pub reduced_cost: f64,
+    /// Colonne admissible de coût réduit minimal.
     pub cluster: Cluster,
 }
 
@@ -49,7 +50,7 @@ pub fn price_all_sites(
     Ok(results)
 }
 
-/// Résout le problème de sac à dos 0-1 (équations 18-20) pour un site candidat `site` :
+/// Résout le problème de sac à dos 0-1 pour un site candidat `site` :
 ///   min  f_j - β - γ_j + ∑_{i ∈ I} (w_i * d_{ij} - α_i) u_i
 ///   s.c. ∑_{i ∈ I} w_i u_i ≤ C_j,  u_i ∈ {0, 1}
 pub fn price_single_site(
@@ -141,7 +142,6 @@ fn solve_site_minknap(
     let cluster = Cluster::try_new(instance, site, chosen_clients)?;
     let reduced_cost = duals.reduced_cost(&cluster);
     Ok(SitePricingResult {
-        site,
         reduced_cost,
         cluster,
     })
@@ -223,13 +223,12 @@ fn solve_site_dp(
     let reduced_cost = duals.reduced_cost(&cluster);
 
     Ok(SitePricingResult {
-        site,
         reduced_cost,
         cluster,
     })
 }
 
-/// Résolution exacte du sac à dos 0-1 via MILP HiGHS (équations 18-20).
+/// Résolution exacte du sac à dos 0-1 via MILP HiGHS.
 fn solve_site_milp(
     instance: &Instance,
     duals: &RmpLpSolution,
@@ -269,7 +268,6 @@ fn solve_site_milp(
     let reduced_cost = duals.reduced_cost(&cluster);
 
     Ok(SitePricingResult {
-        site,
         reduced_cost,
         cluster,
     })
